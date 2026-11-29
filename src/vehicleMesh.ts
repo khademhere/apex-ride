@@ -40,7 +40,9 @@ export class VehicleRig {
   private readonly textures: SharedVehicleTextures;
   private wheelPairs: WheelVisualPair[] = [];
   private taillightMat!: THREE.MeshStandardMaterial;
+  private headlightLedMat!: THREE.MeshStandardMaterial;
   private brakeRotorGlowMat!: THREE.MeshStandardMaterial;
+  private rotorHeat = 0;
   private beamMeshes: THREE.Mesh[] = [];
   private exhaustTips: THREE.Vector3[] = [];
   private spec: VehicleSpec;
@@ -81,11 +83,20 @@ export class VehicleRig {
     this.buildVehicle(vehicleId);
   }
 
-  public setNightBeamStrength(isNight: boolean): void {
-    this.headlightSpot.intensity = isNight ? 18 : 3.5;
+  public setNightBeamStrength(nightStrength: boolean | number): void {
+    const s =
+      typeof nightStrength === 'boolean'
+        ? nightStrength
+          ? 1
+          : 0
+        : Math.max(0, Math.min(1, nightStrength));
+    this.headlightSpot.intensity = 2.6 + s * 22.0;
     for (const beam of this.beamMeshes) {
       const mat = beam.material as THREE.MeshBasicMaterial;
-      mat.opacity = isNight ? 0.24 : 0.05;
+      mat.opacity = 0.015 + s * 0.065;
+    }
+    if (this.headlightLedMat) {
+      this.headlightLedMat.emissiveIntensity = 1.2 + s * 2.8;
     }
   }
 
@@ -196,6 +207,7 @@ export class VehicleRig {
       emissiveIntensity: 3.2,
       roughness: 0.15,
     });
+    this.headlightLedMat = headlightLedMat;
 
     this.taillightMat = new THREE.MeshStandardMaterial({
       color: 0x7f1d1d,
@@ -294,9 +306,9 @@ export class VehicleRig {
         color: 0xfff3cf,
         alphaMap: beamAlphaTex,
         transparent: true,
-        opacity: 0.08,
+        opacity: 0.03,
         depthWrite: false,
-        side: THREE.DoubleSide,
+        side: THREE.FrontSide,
         blending: THREE.AdditiveBlending,
       });
       const beam = new THREE.Mesh(coneGeo, beamMat);
@@ -749,15 +761,26 @@ export class VehicleRig {
     this.chassisGroup.rotation.set(0, 0, cAngle);
     this.chassisGroup.updateMatrixWorld(true);
 
-    // Braking visual glow on taillights and brake rotors
+    // Braking visual glow on taillights and thermal brake rotors
     this.taillightMat.emissiveIntensity = brakeInput > 0.1 ? 3.8 : 0.75;
     const speedKmh = Math.hypot(physics.vx, physics.vy) * 3.6;
-    this.brakeRotorGlowMat.emissiveIntensity =
-      brakeInput > 0.15 && speedKmh > 12 ? brakeInput * 1.8 : 0.0;
+    const slope = terrainSlopeAt(cx);
+    const downhillFactor = slope < -0.08 ? 1 + Math.min(1.2, Math.abs(slope) * 2.2) : 1.0;
+    const brakingHeatTarget =
+      brakeInput > 0.15 && speedKmh > 10
+        ? Math.min(1.0, brakeInput * (speedKmh / 48) * downhillFactor)
+        : 0;
+    const heatRate = brakingHeatTarget > this.rotorHeat ? 0.085 : 0.025;
+    this.rotorHeat += (brakingHeatTarget - this.rotorHeat) * heatRate;
+    this.brakeRotorGlowMat.emissiveIntensity = this.rotorHeat * 2.4;
+    if (this.rotorHeat > 0.45) {
+      this.brakeRotorGlowMat.emissive.setHex(0xff5a14);
+    } else {
+      this.brakeRotorGlowMat.emissive.setHex(0xff3800);
+    }
 
     // Contact shadow grounded flush on terrain directly under chassis
     const gy = terrainHeightAt(cx);
-    const slope = terrainSlopeAt(cx);
     const clearance = Math.max(0, cy - gy - 0.5);
     this.contactShadow.position.set(cx, gy + 0.05, 0);
     this.contactShadow.rotation.z = Math.atan(slope);

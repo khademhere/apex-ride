@@ -1,18 +1,44 @@
 export type BiomeId = 'alpine' | 'volcanic' | 'glacial';
 export type VehicleId = 'trophy' | 'buggy' | 'crawler';
-export type CameraMode = 'action' | 'chase' | 'side';
+export type CameraMode = 'action' | 'chase' | 'side' | 'director';
 export type GraphicsPreset = 'high' | 'ultra' | 'cinema';
 export type ResolutionScale = 1.0 | 1.5 | 2.0;
+export type WeatherMode = 'clear' | 'dynamic';
+export type TimeOfDayMode = 'dynamic' | 'dawn' | 'golden' | 'twilight' | 'midnight';
+export type UpgradeStatKey = 'engine' | 'suspension' | 'tires' | 'turbo';
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 export type GameOverReason = 'wreck' | 'fuel' | null;
 
+export type VehicleUpgrades = Record<UpgradeStatKey, number>;
+
+export interface GarageSaveData {
+  version: 1;
+  coins: number;
+  selectedVehicle: VehicleId;
+  bestByBiome: Record<BiomeId, number>;
+  upgrades: Record<VehicleId, VehicleUpgrades>;
+}
+
+export interface UpgradeMultipliers {
+  torqueMult: number;
+  maxSpeedMult: number;
+  stiffnessMult: number;
+  dampingMult: number;
+  gripMult: number;
+  fuelCapMult: number;
+  nitroCapMult: number;
+  nitroRegenMult: number;
+}
+
 export type AIStateLabel =
-  | 'FULL SEND'
-  | 'CLIMB TORQUE'
+  | 'CRUISE'
+  | 'MOMENTUM CHARGE'
   | 'CREST FEATHER'
   | 'AIR ALIGN'
   | 'FUEL TARGET'
-  | 'RECOVERING'
+  | 'FULL SEND'
+  | 'TIP RECOVERY'
+  | `RUN-UP BACKUP (${number}/3)`
   | 'MANUAL';
 
 export interface BiomeConfig {
@@ -85,6 +111,7 @@ export interface VehicleSpec {
   chassisLength: number;
   chassisHeight: number;
   roofLocalPoints: Array<{ x: number; y: number }>;
+  bumperLocalPoints: Array<{ x: number; y: number }>;
   wheels: WheelSpec[];
 }
 
@@ -116,6 +143,7 @@ export interface ControlInput {
   throttle: number; // 0..1
   brake: number; // 0..1
   lean: number; // -1 (nose down) .. +1 (nose up)
+  nitro?: boolean;
 }
 
 export interface TelemetrySnapshot {
@@ -128,7 +156,10 @@ export interface TelemetrySnapshot {
   rpm: number;
   rpmNorm: number;
   fuel: number;
+  nitro: number;
+  nitroActive: boolean;
   coins: number;
+  runCoins: number;
   airTime: number;
   bestAirTime: number;
   flips: number;
@@ -142,6 +173,14 @@ export interface TelemetrySnapshot {
   cameraMode: CameraMode;
   graphicsPreset: GraphicsPreset;
   resolutionScale: ResolutionScale;
+  weatherMode: WeatherMode;
+  timeOfDayMode: TimeOfDayMode;
+  timeOfDayLabel: string;
+  slowMoEnabled: boolean;
+  slowMoActive: boolean;
+  directorShotName: string;
+  garageOpen: boolean;
+  photoMode: boolean;
   fps: number;
   renderWidth: number;
   renderHeight: number;
@@ -283,6 +322,12 @@ export const VEHICLES: Record<VehicleId, VehicleSpec> = {
       { x: 0.45, y: 1.05 },
       { x: -1.65, y: 0.72 },
     ],
+    bumperLocalPoints: [
+      { x: 2.12, y: 0.08 },
+      { x: 2.02, y: 0.36 },
+      { x: -2.12, y: 0.12 },
+      { x: -2.02, y: 0.42 },
+    ],
     wheels: [
       {
         id: 'rear',
@@ -334,6 +379,12 @@ export const VEHICLES: Record<VehicleId, VehicleSpec> = {
       { x: 0.35, y: 0.94 },
       { x: -1.55, y: 0.78 },
     ],
+    bumperLocalPoints: [
+      { x: 1.84, y: 0.06 },
+      { x: 1.65, y: 0.26 },
+      { x: -1.82, y: 0.12 },
+      { x: -1.76, y: 0.36 },
+    ],
     wheels: [
       {
         id: 'rear',
@@ -384,6 +435,12 @@ export const VEHICLES: Record<VehicleId, VehicleSpec> = {
       { x: -0.1, y: 1.26 },
       { x: 1.05, y: 1.24 },
       { x: -1.95, y: 0.78 },
+    ],
+    bumperLocalPoints: [
+      { x: 2.46, y: 0.12 },
+      { x: 2.35, y: 0.45 },
+      { x: -2.52, y: 0.14 },
+      { x: -2.45, y: 0.32 },
     ],
     wheels: [
       {

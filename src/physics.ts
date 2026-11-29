@@ -2,15 +2,26 @@ import {
   CollectibleItem,
   ControlInput,
   GameOverReason,
+  UpgradeMultipliers,
   VEHICLES,
   VehicleId,
   VehicleSpec,
   WheelState,
 } from './types';
+import { DEFAULT_UPGRADE_MULTIPLIERS } from './garage';
 import { terrainHeightAt, terrainSlopeAt } from './terrain';
 
 export const FIXED_DT = 1 / 120;
 const GRAVITY = 16.8;
+const DEG40_RAD = (40 * Math.PI) / 180;
+const DEG52_RAD = (52 * Math.PI) / 180;
+
+function normalizeAngle(a: number): number {
+  let out = a;
+  while (out > Math.PI) out -= Math.PI * 2;
+  while (out < -Math.PI) out += Math.PI * 2;
+  return out;
+}
 
 export interface PhysicsStepEvents {
   collectedCoins: number;
@@ -35,6 +46,10 @@ export class VehiclePhysics {
 
   public rpm = 1150;
   public fuel = 100;
+  public nitro = 65;
+  public nitroCapacity = 100;
+  public nitroActive = false;
+  public upgrades: UpgradeMultipliers = { ...DEFAULT_UPGRADE_MULTIPLIERS };
   public coins = 0;
   public distance = 0;
   public peakSpeedKmh = 0;
@@ -46,15 +61,46 @@ export class VehiclePhysics {
 
   public wheels: WheelState[] = [];
   public groundedCount = 0;
+  public groundedWheelCount = 0;
+  public totalWheelCount = 2;
+  public relativePitch = 0;
+  public chassisContactActive = false;
+  public isTippedOnEnd = false;
 
   private airAccumAngle = 0;
   private roofUpsideDownTimer = 0;
   private outOfFuelStoppedTimer = 0;
   private wasGrounded = true;
+  private coinStreakCount = 0;
+  private coinStreakTimer = 0;
 
-  constructor(vehicleId: VehicleId) {
+  constructor(vehicleId: VehicleId, upgrades: UpgradeMultipliers = DEFAULT_UPGRADE_MULTIPLIERS) {
     this.spec = VEHICLES[vehicleId];
+    this.upgrades = { ...upgrades };
     this.reset(vehicleId);
+  }
+
+  public getEffectiveFuelCapacity(): number {
+    return this.spec.fuelCapacity * this.upgrades.fuelCapMult;
+  }
+
+  public getNitroNorm(): number {
+    return this.nitroCapacity > 0 ? Math.max(0, Math.min(100, (this.nitro / this.nitroCapacity) * 100)) : 0;
+  }
+
+  public setUpgrades(upgrades: UpgradeMultipliers): void {
+    const prevFuelCap = this.getEffectiveFuelCapacity();
+    const prevNitroCap = this.nitroCapacity;
+    this.upgrades = { ...upgrades };
+    const nextFuelCap = this.getEffectiveFuelCapacity();
+    const nextNitroCap = 100 * this.upgrades.nitroCapMult;
+    this.nitroCapacity = nextNitroCap;
+    if (prevFuelCap > 0) {
+      this.fuel = Math.min(nextFuelCap, this.fuel + Math.max(0, nextFuelCap - prevFuelCap));
+    }
+    if (prevNitroCap > 0) {
+      this.nitro = Math.min(nextNitroCap, this.nitro + Math.max(0, nextNitroCap - prevNitroCap));
+    }
   }
 
   public reset(vehicleId: VehicleId = this.spec.id): void {
@@ -70,7 +116,10 @@ export class VehiclePhysics {
     this.prevAngle = this.angle;
 
     this.rpm = 1150;
-    this.fuel = this.spec.fuelCapacity;
+    this.fuel = this.getEffectiveFuelCapacity();
+    this.nitroCapacity = 100 * this.upgrades.nitroCapMult;
+    this.nitro = this.nitroCapacity * 0.65;
+    this.nitroActive = false;
     this.coins = 0;
     this.distance = 0;
     this.peakSpeedKmh = 0;
@@ -83,6 +132,8 @@ export class VehiclePhysics {
     this.roofUpsideDownTimer = 0;
     this.outOfFuelStoppedTimer = 0;
     this.wasGrounded = true;
+    this.coinStreakCount = 0;
+    this.coinStreakTimer = 0;
 
     this.wheels = this.spec.wheels.map((ws) => ({
       spec: ws,
@@ -99,11 +150,22 @@ export class VehiclePhysics {
       skidIntensity: 0,
       normalForce: 0,
     }));
+
+    this.totalWheelCount = this.wheels.length;
+    this.groundedCount = this.wheels.length;
+    this.groundedWheelCount = this.wheels.length;
+    this.relativePitch = 0;
+    this.chassisContactActive = false;
+    this.isTippedOnEnd = false;
   }
 
-  public switchVehicleKeepRun(vehicleId: VehicleId): void {
+  public switchVehicleKeepRun(vehicleId: VehicleId, upgrades: UpgradeMultipliers = this.upgrades): void {
     this.spec = VEHICLES[vehicleId];
-    this.fuel = Math.min(this.spec.fuelCapacity, Math.max(this.fuel, 40));
+    this.upgrades = { ...upgrades };
+    const fuelCap = this.getEffectiveFuelCapacity();
+    this.nitroCapacity = 100 * this.upgrades.nitroCapMult;
+    this.nitro = Math.min(this.nitroCapacity, Math.max(this.nitro, this.nitroCapacity * 0.4));
+    this.fuel = Math.min(fuelCap, Math.max(this.fuel, 40));
     this.y = Math.max(this.y, terrainHeightAt(this.x) + 1.15);
     this.angle = Math.max(-0.5, Math.min(0.5, this.angle));
     this.angularVel *= 0.25;
@@ -122,6 +184,16 @@ export class VehiclePhysics {
       skidIntensity: 0,
       normalForce: 0,
     }));
+    this.totalWheelCount = this.wheels.length;
+    this.groundedCount = 0;
+    this.groundedWheelCount = 0;
+    this.chassisContactActive = false;
+    this.isTippedOnEnd = false;
+  }
+
+  public triggerWreck(): void {
+    this.wrecked = true;
+    this.gameOverReason = 'wreck';
   }
 
   public step(
@@ -148,9 +220,15 @@ export class VehiclePhysics {
     const throttle = Math.max(0, Math.min(1, input.throttle));
     const brake = Math.max(0, Math.min(1, input.brake));
     const lean = Math.max(-1, Math.min(1, input.lean));
+    if (this.coinStreakTimer > 0) {
+      this.coinStreakTimer = Math.max(0, this.coinStreakTimer - dt);
+      if (this.coinStreakTimer === 0) this.coinStreakCount = 0;
+    }
 
     const hasFuel = this.fuel > 0;
     const effThrottle = hasFuel ? throttle : 0;
+    const wantsNitro = Boolean(input.nitro) && hasFuel && this.nitro > 0.5;
+    this.nitroActive = wantsNitro;
 
     // Consume fuel smoothly
     const burn = (this.spec.fuelBurnIdle + effThrottle * this.spec.fuelBurnThrottle) * dt;
@@ -164,6 +242,18 @@ export class VehiclePhysics {
     let fy = -this.spec.mass * GRAVITY;
     let torque = 0;
 
+    if (wantsNitro) {
+      this.nitro = Math.max(0, this.nitro - 24 * dt);
+      const boostThrust = this.spec.mass * (15.5 + this.upgrades.torqueMult * 2.5);
+      fx += cosA * boostThrust;
+      fy += sinA * boostThrust;
+    } else if (this.groundedWheelCount > 0 && this.vx > 2.2) {
+      this.nitro = Math.min(
+        this.nitroCapacity,
+        this.nitro + 2.6 * this.upgrades.nitroRegenMult * dt
+      );
+    }
+
     // Aerodynamic drag
     const speedSq = this.vx * this.vx + this.vy * this.vy;
     const speed = Math.sqrt(speedSq);
@@ -173,10 +263,7 @@ export class VehiclePhysics {
       fy -= (this.vy / speed) * drag;
     }
 
-    // Chassis forward axis in world
-    const fwdX = cosA;
-    const fwdY = sinA;
-    // Suspension local down axis (-up) in world
+    // Suspension local up axis in world
     const upX = -sinA;
     const upY = cosA;
 
@@ -188,11 +275,9 @@ export class VehiclePhysics {
     for (const w of this.wheels) {
       w.prevCompression = w.compression;
 
-      // Wheel mount point in world space
       const mountWX = this.x + w.spec.localX * cosA - w.spec.localY * sinA;
       const mountWY = this.y + w.spec.localX * sinA + w.spec.localY * cosA;
 
-      // Extended hub position at full droop
       const fullHubX = mountWX - upX * w.spec.restLength;
       const fullHubY = mountWY - upY * w.spec.restLength;
 
@@ -207,8 +292,6 @@ export class VehiclePhysics {
       w.groundY = groundY;
       w.groundSlope = slope;
 
-      // Distance from wheel center along surface normal to ground
-      // Vertical clearance adjustment for slope contact
       const contactRadius = w.spec.radius * invNorm;
       const bottomY = fullHubY - contactRadius;
       const penetration = groundY - bottomY;
@@ -222,11 +305,13 @@ export class VehiclePhysics {
         w.compression = Math.min(w.spec.maxCompression, comp);
 
         const compVel = (w.compression - w.prevCompression) / dt;
-        // Progressive bump-stop when nearing max suspension travel
         const bumpRatio = Math.max(0, (comp - w.spec.maxCompression * 0.85) / 0.2);
         const bumpForce = bumpRatio * bumpRatio * 140;
 
-        const springForce = w.compression * w.spec.stiffness + compVel * w.spec.damping + bumpForce;
+        const springForce =
+          w.compression * (w.spec.stiffness * this.upgrades.stiffnessMult) +
+          compVel * (w.spec.damping * this.upgrades.dampingMult) +
+          bumpForce;
         const clampedNormal = Math.max(0, springForce);
         w.normalForce = clampedNormal;
 
@@ -234,7 +319,6 @@ export class VehiclePhysics {
           maxWheelImpact = Math.max(maxWheelImpact, Math.min(1, compVel / 10));
         }
 
-        // Apply normal force along terrain normal
         const nfx = normX * clampedNormal;
         const nfy = normY * clampedNormal;
         fx += nfx;
@@ -244,41 +328,36 @@ export class VehiclePhysics {
         const ry = fullHubY - this.y;
         torque += rx * nfy - ry * nfx;
 
-        // Hard bottom-out impulse protection
         if (penetration > w.spec.maxCompression + 0.08) {
           const excess = penetration - (w.spec.maxCompression + 0.08);
           this.y += excess * 0.45;
           if (this.vy < 0) this.vy *= 0.65;
         }
 
-        // Wheel surface tangent velocity
         const velAtContactX = this.vx - this.angularVel * ry;
         const velAtContactY = this.vy + this.angularVel * rx;
         const vLong = velAtContactX * tangX + velAtContactY * tangY;
 
-        // Drivetrain & braking force along terrain tangent
         let driveForce = 0;
-        const speedRatio = Math.max(0, Math.min(1, Math.abs(vLong) / this.spec.maxSpeed));
-        // Torque curve drops smoothly past 75% maxSpeed
+        const effMaxSpeed = this.spec.maxSpeed * this.upgrades.maxSpeedMult;
+        const effEngineTorque = this.spec.engineTorque * this.upgrades.torqueMult;
+        const speedRatio = Math.max(0, Math.min(1, Math.abs(vLong) / effMaxSpeed));
         const torqueMult = speedRatio < 0.75 ? 1.0 : Math.max(0.15, 1.0 - (speedRatio - 0.75) * 3.2);
 
         if (w.spec.driven && effThrottle > 0) {
-          driveForce += (effThrottle * this.spec.engineTorque * torqueMult) / drivenCount;
+          driveForce += (effThrottle * effEngineTorque * torqueMult) / drivenCount;
         }
         if (brake > 0) {
           if (vLong > 0.6) {
             driveForce -= (brake * this.spec.brakeTorque) / this.wheels.length;
           } else {
-            // Reverse gear
-            driveForce -= (brake * this.spec.engineTorque * 0.58) / drivenCount;
+            driveForce -= (brake * effEngineTorque * 0.58) / drivenCount;
           }
         }
 
-        // Rolling resistance
         driveForce -= vLong * 0.14;
 
-        // Clamp longitudinal force by tire traction cone
-        const maxTraction = clampedNormal * this.spec.tireGrip + 1.8;
+        const maxTraction = clampedNormal * (this.spec.tireGrip * this.upgrades.gripMult) + 1.8;
         const appliedForce = Math.max(-maxTraction, Math.min(maxTraction, driveForce));
         const slip = Math.abs(driveForce - appliedForce) / (maxTraction + 1);
 
@@ -288,7 +367,6 @@ export class VehiclePhysics {
         fy += tfy;
         torque += rx * tfy - ry * tfx;
 
-        // Update wheel visual position & spin
         const visualComp = Math.min(w.spec.maxCompression, comp);
         w.worldX = mountWX - upX * (w.spec.restLength - visualComp);
         w.worldY = mountWY - upY * (w.spec.restLength - visualComp);
@@ -299,7 +377,9 @@ export class VehiclePhysics {
         w.slipRatio = slip;
         w.skidIntensity = Math.min(
           1,
-          slip * 1.4 + (brake > 0.25 && Math.abs(vLong) > 3 ? 0.65 : 0) + (effThrottle > 0.5 && Math.abs(vLong) > 2 ? 0.28 : 0)
+          slip * 1.4 +
+            (brake > 0.25 && Math.abs(vLong) > 3 ? 0.65 : 0) +
+            (effThrottle > 0.5 && Math.abs(vLong) > 2 ? 0.28 : 0)
         );
         totalSkid += w.skidIntensity;
       } else {
@@ -317,18 +397,29 @@ export class VehiclePhysics {
     }
 
     this.groundedCount = grounded;
+    this.groundedWheelCount = grounded;
+    this.totalWheelCount = this.wheels.length;
 
-    // Air-time & flip combo tracking
+    const groundSlopeCenter = terrainSlopeAt(this.x);
+    const groundAngleCenter = Math.atan(groundSlopeCenter);
+    const relPitchPre = normalizeAngle(this.angle - groundAngleCenter);
+    const halfWheels = this.wheels.length * 0.5;
+    const tippedOrLowContact = grounded < halfWheels || Math.abs(relPitchPre) > DEG40_RAD;
+
+    // Air-time, flip tracking, and chassis pitch torque (also enabled when tipped on end!)
     if (grounded === 0) {
       this.airTime += dt;
       this.airAccumAngle += this.angularVel * dt;
+      if (this.airTime > 0.45) {
+        this.nitro = Math.min(
+          this.nitroCapacity,
+          this.nitro + 5.5 * this.upgrades.nitroRegenMult * dt
+        );
+      }
 
-      // Air pitch control:
-      // Dedicated lean (-1..+1) OR throttle pitches nose up, brake pitches nose down
       const pitchControl =
         Math.abs(lean) > 0.05 ? lean : effThrottle * 0.85 - brake * 0.85;
       torque += pitchControl * this.spec.airPitchTorque;
-      // Gentle angular stabilizer
       torque -= this.angularVel * 0.65;
     } else {
       if (!this.wasGrounded && this.airTime > 0.75) {
@@ -336,8 +427,16 @@ export class VehiclePhysics {
         if (fullFlips >= 1) {
           this.flips += fullFlips;
           const dir = this.airAccumAngle > 0 ? 'BACKFLIP' : 'FRONTFLIP';
-          events.comboText = fullFlips > 1 ? `${fullFlips}× ${dir}! +${fullFlips * 100}` : `${dir}! +100`;
+          events.comboText =
+            fullFlips > 1 ? `${fullFlips}× ${dir}! +${fullFlips * 100}` : `${dir}! +100`;
           this.coins += fullFlips * 100;
+          this.nitro = Math.min(this.nitroCapacity, this.nitro + fullFlips * 28);
+        } else if (Math.abs(relPitchPre) < 0.42 && this.airTime > 0.9) {
+          this.nitro = Math.min(this.nitroCapacity, this.nitro + 16);
+          events.comboText =
+            this.airTime > 1.4
+              ? `BIG AIR ${this.airTime.toFixed(1)}S +NITRO`
+              : 'CLEAN LANDING +NITRO';
         } else if (this.airTime > 1.4) {
           events.comboText = `BIG AIR ${this.airTime.toFixed(1)}S`;
         }
@@ -346,8 +445,18 @@ export class VehiclePhysics {
       this.airTime = 0;
       this.airAccumAngle = 0;
 
-      // Subtle lean assist on ground for wheelie balance
-      if (Math.abs(lean) > 0.05) {
+      if (wantsNitro && relPitchPre > 0.14) {
+        // Mild pitch stabilization so Nitro climbs hills cleanly instead of backflipping
+        torque -= (relPitchPre - 0.14) * 11.5 + this.angularVel * 1.4;
+      }
+
+      if (tippedOrLowContact) {
+        // Strong recovery pitch torque when fewer than half wheels touch or chassis pitch > +-40 deg
+        const recoveryLean =
+          Math.abs(lean) > 0.05 ? lean : effThrottle * 0.9 - brake * 0.9;
+        torque += recoveryLean * this.spec.airPitchTorque * 1.45;
+        torque -= this.angularVel * 0.45;
+      } else if (Math.abs(lean) > 0.05) {
         torque += lean * this.spec.airPitchTorque * 0.45;
       }
     }
@@ -360,7 +469,6 @@ export class VehiclePhysics {
     this.angularVel += (torque / this.spec.inertia) * dt;
     this.angularVel *= 1 - 0.15 * dt;
 
-    // Left boundary guard (cannot reverse off world start)
     if (this.x < -8 && this.vx < 0) {
       this.x = -8;
       this.vx = 0;
@@ -368,15 +476,50 @@ export class VehiclePhysics {
 
     this.x += this.vx * dt;
     this.y += this.vy * dt;
-    this.angle += this.angularVel * dt;
+    this.angle = normalizeAngle(this.angle + this.angularVel * dt);
 
-    // Normalize angle to [-PI, PI] for safety checks while keeping airAccumAngle continuous
-    while (this.angle > Math.PI) this.angle -= Math.PI * 2;
-    while (this.angle < -Math.PI) this.angle += Math.PI * 2;
-
-    // Roof / roll-cage collision check
+    // Low-friction rounded bumper / chassis contacts so nose/tail slides instead of wedging
     const cA = Math.cos(this.angle);
     const sA = Math.sin(this.angle);
+    let chassisHit = false;
+
+    for (const bp of this.spec.bumperLocalPoints) {
+      const bwx = this.x + bp.x * cA - bp.y * sA;
+      const bwy = this.y + bp.x * sA + bp.y * cA;
+      const gy = terrainHeightAt(bwx);
+      if (bwy < gy + 0.06) {
+        chassisHit = true;
+        const slope = terrainSlopeAt(bwx);
+        const invN = 1 / Math.sqrt(slope * slope + 1);
+        const nx = -slope * invN;
+        const ny = invN;
+        const tx = invN;
+        const ty = slope * invN;
+
+        const pen = gy + 0.06 - bwy;
+        this.x += nx * pen * 0.72;
+        this.y += ny * pen * 0.72;
+
+        // Decompose velocity along terrain normal & tangent with low tangential friction
+        const vn = this.vx * nx + this.vy * ny;
+        const vt = (this.vx * tx + this.vy * ty) * 0.985;
+        const newVn = vn < 0 ? -vn * 0.14 : vn;
+        this.vx = nx * newVn + tx * vt;
+        this.vy = ny * newVn + ty * vt;
+
+        // Gentle normal restoring torque to help rounded bumper slide off vertical equilibrium
+        const rx = bwx - this.x;
+        const ry = bwy - this.y;
+        const tipMoment = rx * ny - ry * nx;
+        this.angularVel += (tipMoment * 2.4) * dt;
+      }
+    }
+
+    if (chassisHit) {
+      this.angularVel *= Math.max(0.9, 1 - 1.5 * dt);
+    }
+
+    // Roof / roll-cage collision check
     let roofHit = false;
     for (const rp of this.spec.roofLocalPoints) {
       const rwx = this.x + rp.x * cA - rp.y * sA;
@@ -384,22 +527,29 @@ export class VehiclePhysics {
       const gy = terrainHeightAt(rwx);
       if (rwy < gy + 0.08) {
         roofHit = true;
+        chassisHit = true;
         const pen = gy + 0.08 - rwy;
         this.y += pen * 0.85;
         if (this.vy < -1.5) {
           events.roofScrape = Math.min(1, Math.abs(this.vy) / 8);
         }
         this.vy = Math.max(0.2, -this.vy * 0.2);
-        this.vx *= 0.86;
-        this.angularVel *= 0.6;
+        this.vx *= 0.9;
+        this.angularVel *= 0.65;
       }
     }
 
-    if (roofHit && Math.abs(this.angle) > 1.75) {
+    this.chassisContactActive = chassisHit;
+    this.relativePitch = normalizeAngle(this.angle - Math.atan(terrainSlopeAt(this.x)));
+    const curSpeed = Math.hypot(this.vx, this.vy);
+    this.isTippedOnEnd =
+      Math.abs(this.relativePitch) > DEG52_RAD &&
+      (this.groundedWheelCount < this.totalWheelCount || curSpeed < 1.8);
+
+    if (roofHit && Math.abs(this.angle) > 1.82) {
       this.roofUpsideDownTimer += dt;
       if (this.roofUpsideDownTimer > 0.55) {
-        this.wrecked = true;
-        this.gameOverReason = 'wreck';
+        this.triggerWreck();
       }
     } else {
       this.roofUpsideDownTimer = Math.max(0, this.roofUpsideDownTimer - dt * 2);
@@ -417,19 +567,20 @@ export class VehiclePhysics {
 
     // Telemetry metrics
     this.distance = Math.max(this.distance, Math.max(0, this.x));
-    const speedKmh = Math.hypot(this.vx, this.vy) * 3.6;
+    const speedKmh = curSpeed * 3.6;
     this.peakSpeedKmh = Math.max(this.peakSpeedKmh, speedKmh);
 
-    // Realistic RPM curve
-    const wheelSpeed = Math.abs(this.vx) / this.spec.maxSpeed;
+    const effMaxSpeed = this.spec.maxSpeed * this.upgrades.maxSpeedMult;
+    const wheelSpeed = Math.abs(this.vx) / effMaxSpeed;
     const gearWave = (wheelSpeed * 4.5) % 1;
     const targetRpm =
       1150 +
       effThrottle * 2400 +
+      (wantsNitro ? 1350 : 0) +
       Math.min(1, wheelSpeed * 1.15) * 3200 +
       gearWave * 950 +
       (totalSkid > 0.4 ? 850 : 0);
-    this.rpm += (Math.min(7900, targetRpm) - this.rpm) * Math.min(1, dt * 10);
+    this.rpm += (Math.min(8200, targetRpm) - this.rpm) * Math.min(1, dt * 10);
 
     // Collectible collision
     const pickupRadiusSq = 2.05 * 2.05;
@@ -442,17 +593,17 @@ export class VehiclePhysics {
         if (item.type === 'coin') {
           this.coins += 25;
           events.collectedCoins++;
+          this.coinStreakCount++;
+          this.coinStreakTimer = 1.8;
+          const bonus = this.coinStreakCount >= 3 ? 8 : 4;
+          this.nitro = Math.min(this.nitroCapacity, this.nitro + bonus);
         } else {
-          this.fuel = this.spec.fuelCapacity;
+          this.fuel = this.getEffectiveFuelCapacity();
           events.collectedFuel++;
           events.comboText = 'FUEL FULL!';
         }
       }
     }
-
-    // Keep unused fwdX/fwdY referenced cleanly
-    void fwdX;
-    void fwdY;
 
     return events;
   }

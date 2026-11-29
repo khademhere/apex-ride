@@ -56,7 +56,7 @@ export class ParticleSystem {
       color: 0xffffff,
       blending: THREE.AdditiveBlending,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.68,
       depthWrite: false,
     });
     this.glowMesh = new THREE.InstancedMesh(glowGeo, glowMat, MAX_GLOW);
@@ -156,29 +156,37 @@ export class ParticleSystem {
     z: number,
     vx: number,
     vy: number,
-    isSpark: boolean
+    isSpark: boolean,
+    nitroBoost = false
   ): void {
     const slot = this.glowPool[this.glowCursor];
+    const idx = this.glowCursor;
     this.glowCursor = (this.glowCursor + 1) % MAX_GLOW;
 
     slot.active = true;
     slot.x = x;
     slot.y = y;
     slot.z = z;
-    slot.vx = vx + (Math.random() - 0.5) * (isSpark ? 7 : 1.5);
-    slot.vy = vy + (Math.random() - 0.2) * (isSpark ? 6 : 1.2);
+    slot.vx = vx + (Math.random() - 0.5) * (isSpark ? 7 : nitroBoost ? 2.4 : 1.5);
+    slot.vy = vy + (Math.random() - 0.2) * (isSpark ? 6 : nitroBoost ? 1.8 : 1.2);
     slot.vz = (Math.random() - 0.5) * (isSpark ? 4 : 0.6);
     slot.age = 0;
-    slot.life = isSpark ? 0.28 + Math.random() * 0.22 : 0.12 + Math.random() * 0.08;
-    slot.scale0 = isSpark ? 0.55 : 1.25;
+    slot.life = isSpark ? 0.28 + Math.random() * 0.22 : nitroBoost ? 0.17 + Math.random() * 0.09 : 0.12 + Math.random() * 0.08;
+    slot.scale0 = isSpark ? 0.55 : nitroBoost ? 1.85 : 1.25;
     slot.scale1 = 0.05;
 
     if (isSpark) {
-      _col.setRGB(1.0, 0.78, 0.25);
+      if (nitroBoost) {
+        _col.setRGB(0.08, 0.72, 1.0);
+      } else {
+        _col.setRGB(1.0, 0.78, 0.25);
+      }
+    } else if (nitroBoost) {
+      _col.setRGB(0.02, 0.44, 1.0).lerp(new THREE.Color(0.08, 0.88, 1.0), Math.random() * 0.7);
     } else {
       _col.setRGB(0.45, 0.75, 1.0).lerp(new THREE.Color(1, 0.45, 0.1), Math.random());
     }
-    this.glowMesh.setColorAt(this.glowCursor === 0 ? MAX_GLOW - 1 : this.glowCursor - 1, _col);
+    this.glowMesh.setColorAt(idx, _col);
     if (this.glowMesh.instanceColor) this.glowMesh.instanceColor.needsUpdate = true;
   }
 

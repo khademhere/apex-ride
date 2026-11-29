@@ -8,10 +8,12 @@ export class ProceduralAudioEngine {
   private turboOsc: OscillatorNode | null = null;
   private skidGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
+  private noiseBuf: AudioBuffer | null = null;
 
   public muted = false;
   private initialized = false;
   private suspendedForPause = false;
+  private prevNitroActive = false;
 
   public unlock(): void {
     if (this.initialized) {
@@ -81,6 +83,7 @@ export class ProceduralAudioEngine {
       for (let i = 0; i < bufferLen; i++) {
         ch[i] = Math.random() * 2 - 1;
       }
+      this.noiseBuf = noiseBuf;
       const noiseSrc = ctx.createBufferSource();
       noiseSrc.buffer = noiseBuf;
       noiseSrc.loop = true;
@@ -126,33 +129,68 @@ export class ProceduralAudioEngine {
     rpm: number,
     throttle: number,
     skidIntensity: number,
-    active: boolean
+    active: boolean,
+    nitroActive = false
   ): void {
     if (!this.initialized || !this.ctx || !this.oscPrimary || !this.oscSub) return;
     const now = this.ctx.currentTime;
 
     if (!active || this.suspendedForPause) {
+      this.prevNitroActive = false;
       this.engineGain?.gain.setTargetAtTime(0, now, 0.05);
       this.turboGain?.gain.setTargetAtTime(0, now, 0.05);
       this.skidGain?.gain.setTargetAtTime(0, now, 0.05);
       return;
     }
 
-    const rpmNorm = Math.max(0, Math.min(1, (rpm - 1000) / 7000));
-    const baseFreq = 36 + rpmNorm * 112;
+    if (this.prevNitroActive && !nitroActive) {
+      this.playBlowOff();
+    }
+    this.prevNitroActive = nitroActive;
+
+    const rpmNorm = Math.max(0, Math.min(1, (rpm - 1000) / 7200));
+    const baseFreq = 36 + rpmNorm * 118 + (nitroActive ? 14 : 0);
     this.oscPrimary.frequency.setTargetAtTime(baseFreq, now, 0.03);
     this.oscSub.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.03);
 
-    this.engineFilter?.frequency.setTargetAtTime(240 + rpmNorm * 950 + throttle * 420, now, 0.04);
-    this.engineGain?.gain.setTargetAtTime(0.11 + throttle * 0.14, now, 0.05);
+    this.engineFilter?.frequency.setTargetAtTime(
+      240 + rpmNorm * 950 + throttle * 420 + (nitroActive ? 520 : 0),
+      now,
+      0.04
+    );
+    this.engineGain?.gain.setTargetAtTime(0.11 + throttle * 0.14 + (nitroActive ? 0.05 : 0), now, 0.05);
 
-    // Turbo whine above 55% RPM on throttle
-    const turboAmt = Math.max(0, (rpmNorm - 0.48) * throttle) * 0.045;
-    this.turboOsc?.frequency.setTargetAtTime(1600 + rpmNorm * 1900, now, 0.05);
-    this.turboGain?.gain.setTargetAtTime(turboAmt, now, 0.06);
+    // Turbo spool whine (surges during Nitro boost)
+    const baseTurbo = Math.max(0, (rpmNorm - 0.48) * throttle) * 0.045;
+    const turboAmt = nitroActive ? Math.max(baseTurbo, 0.088) : baseTurbo;
+    const turboFreq = nitroActive ? 2550 + rpmNorm * 1750 : 1600 + rpmNorm * 1900;
+    this.turboOsc?.frequency.setTargetAtTime(turboFreq, now, 0.04);
+    this.turboGain?.gain.setTargetAtTime(turboAmt, now, 0.05);
 
     // Gravel skid
     this.skidGain?.gain.setTargetAtTime(Math.min(0.16, skidIntensity * 0.14), now, 0.04);
+  }
+
+  public playBlowOff(): void {
+    if (!this.initialized || !this.ctx || !this.masterGain || !this.noiseBuf || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 2.6;
+    filter.frequency.setValueAtTime(3800, now);
+    filter.frequency.exponentialRampToValueAtTime(1350, now + 0.22);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.19, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.25);
   }
 
   public playCoin(): void {

@@ -40,19 +40,19 @@ export function terrainHeightAt(x: number): number {
 
   // Long macro mountain climb & valley undulation
   const macro =
-    Math.sin(x * 0.022) * (3.6 + diff * 3.8) +
-    Math.cos(x * 0.011 + 1.2) * (2.8 + diff * 2.4) +
-    Math.max(0, x - 30) * 0.018;
+    Math.sin(x * 0.022) * (3.5 + diff * 3.4) +
+    Math.cos(x * 0.011 + 1.2) * (2.7 + diff * 2.2) +
+    Math.max(0, x - 30) * 0.017;
 
   // Medium jump hills and rolling rhythm
   const medium =
-    Math.sin(x * 0.088 + 0.4) * (1.55 + diff * 1.35) +
-    (smoothNoise1D(x * 0.065) - 0.5) * (3.2 + diff * 2.6);
+    Math.sin(x * 0.088 + 0.4) * (1.35 + diff * 0.95) +
+    (smoothNoise1D(x * 0.065) - 0.5) * (2.6 + diff * 1.75);
 
   // Technical off-road bumps & rock steps
   const detail =
-    Math.sin(x * 0.24) * (0.28 + diff * 0.55) +
-    (smoothNoise1D(x * 0.22 + 19.3) - 0.5) * (0.55 + diff * 0.95);
+    Math.sin(x * 0.24) * (0.24 + diff * 0.35) +
+    (smoothNoise1D(x * 0.22 + 19.3) - 0.5) * (0.42 + diff * 0.62);
 
   return introBlend * (macro + medium + detail);
 }
@@ -66,6 +66,24 @@ export function terrainNormalAt(x: number): { nx: number; ny: number } {
   const s = terrainSlopeAt(x);
   const inv = 1 / Math.sqrt(s * s + 1);
   return { nx: -s * inv, ny: inv };
+}
+
+export function roadCrownOffsetAt(z: number): number {
+  const az = Math.abs(z);
+  if (az <= 1.6) {
+    return (az / 1.6) * 0.04;
+  }
+  if (az <= 3.5) {
+    return (1 - (az - 1.6) / 1.9) * 0.04;
+  }
+  if (az <= ROAD_HALF_WIDTH) {
+    return -((az - 3.5) / (ROAD_HALF_WIDTH - 3.5)) * 0.22;
+  }
+  return -0.22;
+}
+
+export function roadSurfaceY(x: number, z: number): number {
+  return terrainHeightAt(x) + roadCrownOffsetAt(z);
 }
 
 /**

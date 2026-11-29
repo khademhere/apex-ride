@@ -2,21 +2,70 @@ import { AIStateLabel, CollectibleItem, ControlInput } from './types';
 import { terrainHeightAt, terrainSlopeAt } from './terrain';
 import { VehiclePhysics } from './physics';
 
-const LOOKAHEAD_DISTANCES = [3, 6, 10, 15, 22, 29, 37, 45];
+const LOOKAHEAD_DISTANCES = [5, 10, 15, 21, 27, 33, 39, 45];
 const GRAVITY = 16.8;
+const DEG50_RAD = (50 * Math.PI) / 180;
+
+export type AutoplayMode =
+  | 'CRUISE'
+  | 'MOMENTUM_CHARGE'
+  | 'CREST_FEATHER'
+  | 'AIR_ALIGN'
+  | 'RUNUP_BACKUP'
+  | 'RUNUP_CHARGE'
+  | 'TIP_RECOVERY';
 
 export interface AutoplayOutput {
   input: ControlInput;
   stateLabel: AIStateLabel;
+  mode: AutoplayMode;
 }
 
 export class PredictiveAutoplay {
-  private stuckTimer = 0;
-  private reverseRockTimer = 0;
+  public mode: AutoplayMode = 'CRUISE';
+  public hillRetryCount = 0;
+
+  // Rolling 2.5s stall-window progress tracker
+  private windowInitialized = false;
+  private maxX = 0;
+  private progressWindowTimer = 0;
+  private progressWindowStartX = 0;
+  private slipBackTimer = 0;
+
+  // Run-up backup / charge state
+  private backupStartX = 0;
+  private backupTimer = 0;
+  private backupTargetDist = 12;
+  private backupMaxTime = 1.6;
+  private chargeOriginMaxX = 0;
+  private chargeTimer = 0;
+
+  // Tip-over / anti-freeze recovery state
+  private tipDetectTimer = 0;
+  private tipRecoveryTimer = 0;
+  private tipStartX = 0;
+  private tipInitialSign = 1; // +1 = rear tail tipped, -1 = front nose tipped
+  private nitroEngaged = false;
 
   public reset(): void {
-    this.stuckTimer = 0;
-    this.reverseRockTimer = 0;
+    this.mode = 'CRUISE';
+    this.hillRetryCount = 0;
+    this.windowInitialized = false;
+    this.maxX = 0;
+    this.progressWindowTimer = 0;
+    this.progressWindowStartX = 0;
+    this.slipBackTimer = 0;
+    this.backupStartX = 0;
+    this.backupTimer = 0;
+    this.backupTargetDist = 12;
+    this.backupMaxTime = 1.6;
+    this.chargeOriginMaxX = 0;
+    this.chargeTimer = 0;
+    this.tipDetectTimer = 0;
+    this.tipRecoveryTimer = 0;
+    this.tipStartX = 0;
+    this.tipInitialSign = 1;
+    this.nitroEngaged = false;
   }
 
   public compute(
@@ -26,93 +75,292 @@ export class PredictiveAutoplay {
   ): AutoplayOutput {
     const x = physics.x;
     const vx = physics.vx;
-    const angle = physics.angle;
+    const speed = Math.hypot(vx, physics.vy);
+    const slopeNow = terrainSlopeAt(x);
+    const relPitch = physics.relativePitch;
 
-    // 1. Stuck / Reverse-Rock Recovery
-    if (this.reverseRockTimer > 0) {
-      this.reverseRockTimer -= dt;
-      return {
-        input: { throttle: 0, brake: 0.9, lean: -0.6 },
-        stateLabel: 'RECOVERING',
-      };
+    if (!this.windowInitialized) {
+      this.windowInitialized = true;
+      this.maxX = x;
+      this.progressWindowStartX = x;
+      this.progressWindowTimer = 0;
     }
 
-    if (physics.groundedCount > 0 && vx < 1.1 && physics.fuel > 0) {
-      this.stuckTimer += dt;
-      if (this.stuckTimer > 1.15) {
-        this.stuckTimer = 0;
-        this.reverseRockTimer = 0.65;
+    // Reset hill retry counter once vehicle advances > 8m past its previous high-water mark
+    if (x > this.maxX + 8.0) {
+      this.hillRetryCount = 0;
+    }
+    if (x > this.maxX) {
+      this.maxX = x;
+    }
+
+    // ------------------------------------------------------------------
+    // 1. TIP_RECOVERY Detection & Active Self-Righting / Anti-Freeze
+    // ------------------------------------------------------------------
+    const tippedByPitch = Math.abs(relPitch) > DEG50_RAD && speed < 1.5;
+    const tippedByChassis =
+      physics.chassisContactActive &&
+      physics.groundedWheelCount < physics.totalWheelCount &&
+      speed < 1.6;
+    const currentlyTipped = tippedByPitch || tippedByChassis || physics.isTippedOnEnd;
+
+    if (this.mode === 'TIP_RECOVERY') {
+      this.tipRecoveryTimer += dt;
+
+      // Hard anti-freeze failsafe: if pinned > 3.5s with zero meaningful progress, trigger clean wreck
+      if (this.tipRecoveryTimer > 3.5 && Math.abs(x - this.tipStartX) < 1.2) {
+        physics.triggerWreck();
         return {
-          input: { throttle: 0, brake: 0.9, lean: -0.6 },
-          stateLabel: 'RECOVERING',
+          input: { throttle: 0, brake: 0, lean: 0 },
+          stateLabel: 'TIP RECOVERY',
+          mode: 'TIP_RECOVERY',
+        };
+      }
+
+      // Settled cleanly back onto all wheels!
+      if (
+        !currentlyTipped &&
+        physics.groundedWheelCount >= Math.ceil(physics.totalWheelCount * 0.5) &&
+        Math.abs(relPitch) < 0.62
+      ) {
+        this.tipDetectTimer = 0;
+        this.tipRecoveryTimer = 0;
+        this.mode = 'CRUISE';
+      } else {
+        // Directional self-righting + 1.5s oscillating rock cycle
+        // Tail-stand (+1): lean=-1 + brake (rear tire pulls backward -> nose-down torque)
+        // Nose-stand (-1): lean=+1 + throttle (front tire pushes forward -> nose-up torque)
+        let leanDir = this.tipInitialSign >= 0 ? -1.0 : 1.0;
+        let throttle = this.tipInitialSign >= 0 ? 0 : 0.45;
+        let brake = this.tipInitialSign >= 0 ? 0.45 : 0;
+
+        if (this.tipRecoveryTimer > 1.5) {
+          const cycle = Math.floor((this.tipRecoveryTimer - 1.5) / 0.35) % 2;
+          if (cycle === 0) {
+            leanDir = this.tipInitialSign >= 0 ? -1.0 : 1.0;
+            throttle = this.tipInitialSign >= 0 ? 0 : 0.75;
+            brake = this.tipInitialSign >= 0 ? 0.75 : 0;
+          } else {
+            leanDir = this.tipInitialSign >= 0 ? 1.0 : -1.0;
+            throttle = this.tipInitialSign >= 0 ? 0.65 : 0;
+            brake = this.tipInitialSign >= 0 ? 0 : 0.65;
+          }
+        }
+
+        return {
+          input: { throttle, brake, lean: leanDir },
+          stateLabel: 'TIP RECOVERY',
+          mode: 'TIP_RECOVERY',
+        };
+      }
+    } else if (currentlyTipped) {
+      this.tipDetectTimer += dt;
+      const threshold = tippedByChassis ? 0.25 : 0.35;
+      if (this.tipDetectTimer >= threshold) {
+        this.mode = 'TIP_RECOVERY';
+        this.tipRecoveryTimer = 0;
+        this.tipStartX = x;
+        this.tipInitialSign = relPitch >= 0 ? 1 : -1;
+        const leanDir = this.tipInitialSign >= 0 ? -1.0 : 1.0;
+        const throttle = this.tipInitialSign >= 0 ? 0 : 0.45;
+        const brake = this.tipInitialSign >= 0 ? 0.45 : 0;
+        return {
+          input: { throttle, brake, lean: leanDir },
+          stateLabel: 'TIP RECOVERY',
+          mode: 'TIP_RECOVERY',
         };
       }
     } else {
-      this.stuckTimer = Math.max(0, this.stuckTimer - dt * 2);
+      this.tipDetectTimer = Math.max(0, this.tipDetectTimer - dt * 3);
     }
 
-    // 2. Excess Wheelie / Over-Pitch Guard on Ground
-    if (physics.groundedCount > 0 && angle > 0.56) {
-      return {
-        input: {
-          throttle: 0.1,
-          brake: angle > 0.72 ? 0.55 : 0.25,
-          lean: -1.0,
-        },
-        stateLabel: 'RECOVERING',
-      };
+    // ------------------------------------------------------------------
+    // 2. RUNUP_BACKUP State (Escalating Reverse Run-Up with Safety Guard)
+    // ------------------------------------------------------------------
+    if (this.mode === 'RUNUP_BACKUP') {
+      this.backupTimer += dt;
+      const backedDist = this.backupStartX - x;
+
+      // Monitor terrain behind (-2m to -12m) & chassis pitch
+      const slopeBehindNear = terrainSlopeAt(x - 3);
+      const slopeBehindMid = terrainSlopeAt(x - 7);
+      const slopeBehindFar = terrainSlopeAt(x - 11);
+      const steepWallBehind =
+        slopeBehindNear < -0.56 || slopeBehindMid < -0.62 || slopeBehindFar < -0.66;
+      const reachedValleyBottom =
+        backedDist >= 4.5 && slopeNow < 0.05 && slopeBehindNear <= 0.04;
+      const unsafeBackwardPitch = relPitch < -0.65 || relPitch > 0.72;
+      const hitLeftBound = x <= -5.0;
+
+      if (
+        backedDist >= this.backupTargetDist ||
+        this.backupTimer >= this.backupMaxTime ||
+        steepWallBehind ||
+        reachedValleyBottom ||
+        unsafeBackwardPitch ||
+        hitLeftBound
+      ) {
+        this.mode = 'RUNUP_CHARGE';
+        this.chargeTimer = 0;
+        this.chargeOriginMaxX = this.maxX;
+        this.progressWindowTimer = 0;
+        this.progressWindowStartX = x;
+      } else {
+        // Keep chassis stable while reversing smoothly
+        const pitchErr = Math.atan(slopeNow) - physics.angle;
+        const lean = Math.max(-0.8, Math.min(0.8, pitchErr * 2.2 - physics.angularVel * 0.45));
+        const attemptBadge = Math.min(3, Math.max(1, this.hillRetryCount));
+        return {
+          input: { throttle: 0, brake: 1.0, lean },
+          stateLabel: `RUN-UP BACKUP (${attemptBadge}/3)`,
+          mode: 'RUNUP_BACKUP',
+        };
+      }
     }
 
-    // 3. In-Air Ballistic Landing-Zone Alignment (PD Pitch Controller)
-    if (physics.groundedCount === 0) {
-      const landX = this.predictLandingX(physics);
-      const landSlope = terrainSlopeAt(landX);
-      const targetAngle = Math.max(-0.62, Math.min(0.62, Math.atan(landSlope)));
-      let err = targetAngle - angle;
-      while (err > Math.PI) err -= Math.PI * 2;
-      while (err < -Math.PI) err += Math.PI * 2;
+    // ------------------------------------------------------------------
+    // 3. RUNUP_CHARGE State (Full Send + Anti-Wheelie Nose-Down Control)
+    // ------------------------------------------------------------------
+    if (this.mode === 'RUNUP_CHARGE') {
+      this.chargeTimer += dt;
 
-      const pd = err * 4.2 - physics.angularVel * 0.78;
-      const lean = Math.max(-1, Math.min(1, pd));
+      // If airborne during charge, cut nitro and align smoothly for landing
+      if (physics.groundedWheelCount === 0) {
+        this.nitroEngaged = false;
+        return this.computeAirAlign(physics, 'RUNUP_CHARGE');
+      }
 
-      return {
-        input: {
-          throttle: 0,
-          brake: 0,
-          lean,
-        },
-        stateLabel: 'AIR ALIGN',
-      };
+      const clearedHill = x >= this.chargeOriginMaxX + 6.0 || (this.chargeTimer > 1.2 && slopeNow < 0.02 && vx > 8);
+      if (clearedHill) {
+        this.mode = 'CRUISE';
+        this.nitroEngaged = false;
+        this.progressWindowTimer = 0;
+        this.progressWindowStartX = x;
+      } else {
+        // Check if stalled again during this charge (after initial acceleration window)
+        if (this.chargeTimer > 2.2 && vx < 1.8 && slopeNow > 0.14 && physics.fuel > 0) {
+          this.nitroEngaged = false;
+          this.enterRunupBackup(x);
+          const attemptBadge = Math.min(3, Math.max(1, this.hillRetryCount));
+          return {
+            input: { throttle: 0, brake: 1.0, lean: -0.3, nitro: false },
+            stateLabel: `RUN-UP BACKUP (${attemptBadge}/3)`,
+            mode: 'RUNUP_BACKUP',
+          };
+        }
+
+        const nitroNorm = physics.getNitroNorm();
+        const slopeAheadNear = terrainSlopeAt(x + 6);
+        const crestImmediate = slopeNow > 0.22 && slopeAheadNear < -0.15;
+        if (crestImmediate || nitroNorm < 8 || Math.abs(relPitch) > 0.42) {
+          this.nitroEngaged = false;
+        } else if (nitroNorm > 30 && physics.groundedWheelCount > 0) {
+          this.nitroEngaged = true;
+        }
+
+        // 100% Full Throttle + Active Anti-Wheelie Nose-Down Alignment
+        const targetAngle = Math.max(-0.55, Math.min(0.58, Math.atan(slopeNow) - 0.07));
+        const err = targetAngle - physics.angle;
+        const antiWheelieLean = Math.max(
+          -1.0,
+          Math.min(0.35, err * 3.2 - physics.angularVel * 0.55 - (relPitch > 0.28 ? 0.5 : 0))
+        );
+        return {
+          input: { throttle: 1.0, brake: 0, lean: antiWheelieLean, nitro: this.nitroEngaged },
+          stateLabel: 'FULL SEND',
+          mode: 'RUNUP_CHARGE',
+        };
+      }
     }
 
-    // 4. 8-Point Terrain Look-Ahead Scanner
-    const slopes: number[] = [];
+    // ------------------------------------------------------------------
+    // 4. Rolling 2.5s Stall Detection (while grounded)
+    // ------------------------------------------------------------------
+    if (physics.groundedWheelCount > 0 && physics.fuel > 0) {
+      this.progressWindowTimer += dt;
+
+      // Fast slip-back trigger if sliding backward down an uphill slope
+      if (vx < -0.75 && slopeNow > 0.14) {
+        this.slipBackTimer += dt;
+      } else {
+        this.slipBackTimer = Math.max(0, this.slipBackTimer - dt * 2);
+      }
+
+      if (this.slipBackTimer > 0.7) {
+        this.slipBackTimer = 0;
+        this.enterRunupBackup(x);
+        const attemptBadge = Math.min(3, Math.max(1, this.hillRetryCount));
+        return {
+          input: { throttle: 0, brake: 1.0, lean: -0.3 },
+          stateLabel: `RUN-UP BACKUP (${attemptBadge}/3)`,
+          mode: 'RUNUP_BACKUP',
+        };
+      }
+
+      if (this.progressWindowTimer >= 2.5) {
+        const windowProgress = x - this.progressWindowStartX;
+        this.progressWindowTimer = 0;
+        this.progressWindowStartX = x;
+
+        const stalledOnHill =
+          windowProgress < 2.0 || (vx < 2.5 && slopeNow > 0.10);
+        if (stalledOnHill) {
+          this.enterRunupBackup(x);
+          const attemptBadge = Math.min(3, Math.max(1, this.hillRetryCount));
+          return {
+            input: { throttle: 0, brake: 1.0, lean: -0.3 },
+            stateLabel: `RUN-UP BACKUP (${attemptBadge}/3)`,
+            mode: 'RUNUP_BACKUP',
+          };
+        }
+      }
+    } else {
+      this.progressWindowTimer = 0;
+      this.progressWindowStartX = x;
+      this.slipBackTimer = 0;
+    }
+
+    // ------------------------------------------------------------------
+    // 5. AIR_ALIGN (Ballistic Landing-Zone PD Controller)
+    // ------------------------------------------------------------------
+    if (physics.groundedWheelCount === 0) {
+      this.mode = 'AIR_ALIGN';
+      return this.computeAirAlign(physics, 'AIR_ALIGN');
+    }
+
+    // ------------------------------------------------------------------
+    // 6. 8-Point Terrain Look-Ahead Scanner (5m to 45m)
+    // ------------------------------------------------------------------
     const heights: number[] = [];
+    const slopes: number[] = [];
     for (let i = 0; i < LOOKAHEAD_DISTANCES.length; i++) {
       const lx = x + LOOKAHEAD_DISTANCES[i];
       heights.push(terrainHeightAt(lx));
       slopes.push(terrainSlopeAt(lx));
     }
 
-    const slopeNow = terrainSlopeAt(x);
+    const baseHeight = terrainHeightAt(x);
+    const maxLookHeight = Math.max(...heights);
+    const cumulativeClimb = maxLookHeight - baseHeight;
     const nearSlope = (slopes[0] + slopes[1]) * 0.5;
     const midSlope = (slopes[2] + slopes[3] + slopes[4]) / 3;
     const farSlope = (slopes[5] + slopes[6] + slopes[7]) / 3;
+    const peakForwardSlope = Math.max(slopeNow, ...slopes.slice(0, 5));
 
-    // Detect sharp convex crest ahead (rising then dropping sharply)
+    // Detect sharp blind convex crest immediately ahead
     let sharpCrestRisk = 0;
     for (let i = 0; i < 4; i++) {
       const drop = slopes[i] - slopes[i + 2];
-      if (slopes[i] > 0.16 && slopes[i + 2] < -0.14 && drop > 0.44) {
+      if (slopes[i] > 0.22 && slopes[i + 2] < -0.18 && drop > 0.5) {
         sharpCrestRisk = Math.max(sharpCrestRisk, drop);
       }
     }
-    if (slopeNow > 0.22 && slopes[1] < -0.15) {
-      sharpCrestRisk = Math.max(sharpCrestRisk, slopeNow - slopes[1]);
+    if (slopeNow > 0.24 && slopes[0] < -0.18) {
+      sharpCrestRisk = Math.max(sharpCrestRisk, slopeNow - slopes[0]);
     }
 
-    // 5. Fuel Priority Target Check
-    const fuelNorm = physics.fuel / physics.spec.fuelCapacity;
+    // Fuel Priority Target Check
+    const fuelNorm = physics.fuel / physics.getEffectiveFuelCapacity();
     let upcomingFuelDist = Infinity;
     for (const c of collectibles) {
       if (!c.collected && c.type === 'fuel' && c.x > x - 1 && c.x - x < 52) {
@@ -120,58 +368,130 @@ export class PredictiveAutoplay {
       }
     }
 
-    if (fuelNorm < 0.6 && upcomingFuelDist < 42) {
-      const targetFuelSpeed = upcomingFuelDist < 18 ? 12.5 : 15.0;
+    if (fuelNorm < 0.58 && upcomingFuelDist < 42) {
+      this.mode = 'CRUISE';
+      this.nitroEngaged = false;
+      const targetFuelSpeed = upcomingFuelDist < 18 ? 13.0 : 15.5;
       const speedErr = targetFuelSpeed - vx;
-      const throttle = speedErr > 0 ? Math.min(1, speedErr * 0.35 + 0.3) : 0.12;
-      const brake = speedErr < -2.2 ? Math.min(0.65, (-speedErr - 2.2) * 0.18) : 0;
+      const throttle = speedErr > 0 ? Math.min(1, speedErr * 0.35 + 0.35) : 0.15;
+      const brake = speedErr < -2.4 ? Math.min(0.6, (-speedErr - 2.4) * 0.18) : 0;
       return {
-        input: { throttle, brake, lean: nearSlope > 0.15 ? -0.3 : 0 },
+        input: { throttle, brake, lean: nearSlope > 0.15 ? -0.3 : 0, nitro: false },
         stateLabel: 'FUEL TARGET',
+        mode: 'CRUISE',
       };
     }
 
-    // 6. Adaptive Speed & Crest Feathering
-    if (sharpCrestRisk > 0.46 && vx > 15.0) {
+    // Proactive Steep-Hill Pre-Charge (MOMENTUM_CHARGE)
+    // Never brake in a valley before a big climb — hold 100% throttle early!
+    const bigHillAhead =
+      cumulativeClimb >= 3.2 ||
+      peakForwardSlope >= 0.32 ||
+      nearSlope >= 0.20 ||
+      midSlope >= 0.22 ||
+      slopeNow >= 0.16;
+
+    if (bigHillAhead && !(sharpCrestRisk > 0.54 && vx > 17.5 && slopeNow > 0.24)) {
+      this.mode = 'MOMENTUM_CHARGE';
+      const nitroNorm = physics.getNitroNorm();
+      const steepClimbNeed =
+        slopeNow >= 0.22 || nearSlope >= 0.28 || cumulativeClimb >= 5.2;
+      if (sharpCrestRisk >= 0.42 || nitroNorm < 10 || Math.abs(relPitch) > 0.38) {
+        this.nitroEngaged = false;
+      } else if (steepClimbNeed && nitroNorm > 30 && physics.groundedWheelCount > 0) {
+        this.nitroEngaged = true;
+      }
+
+      const targetAngle = Math.max(-0.5, Math.min(0.55, Math.atan(slopeNow) - 0.05));
+      const err = targetAngle - physics.angle;
+      const lean = Math.max(
+        -0.95,
+        Math.min(0.3, err * 2.8 - physics.angularVel * 0.45 - (relPitch > 0.26 ? 0.4 : 0))
+      );
+      return {
+        input: { throttle: 1.0, brake: 0, lean, nitro: this.nitroEngaged },
+        stateLabel: 'MOMENTUM CHARGE',
+        mode: 'MOMENTUM_CHARGE',
+      };
+    }
+
+    this.nitroEngaged = false;
+
+    // Crest Feathering (only on sharp crests without a major follow-up climb)
+    if (sharpCrestRisk > 0.5 && vx > 15.5) {
+      this.mode = 'CREST_FEATHER';
       const excess = vx - 14.5;
       return {
         input: {
-          throttle: excess > 3.5 ? 0 : 0.25,
-          brake: excess > 2.5 ? Math.min(0.6, excess * 0.12) : 0,
+          throttle: excess > 3.5 ? 0 : 0.28,
+          brake: excess > 2.5 ? Math.min(0.55, excess * 0.12) : 0,
           lean: -0.45,
+          nitro: false,
         },
         stateLabel: 'CREST FEATHER',
+        mode: 'CREST_FEATHER',
       };
     }
 
-    // 7. Steep Climb Torque vs Full Send
-    const climbing = slopeNow > 0.18 || nearSlope > 0.22 || midSlope > 0.22;
-    if (climbing) {
-      // Lean nose slightly forward to plant front tires on steep climbs
-      const lean = slopeNow > 0.26 || angle > 0.28 ? -0.42 : -0.15;
-      return {
-        input: {
-          throttle: 1.0,
-          brake: 0,
-          lean,
-        },
-        stateLabel: 'CLIMB TORQUE',
-      };
-    }
-
-    // Smooth valley / fast cruise control (build momentum before distant hills)
-    const maxSafeCruise = farSlope < -0.2 ? 19.5 : 24.5;
+    // Normal Rolling Cruise (CRUISE)
+    this.mode = 'CRUISE';
+    const maxSafeCruise = farSlope < -0.25 ? 20.5 : 25.0;
     const speedErr = maxSafeCruise - vx;
-    const throttle = speedErr > -0.5 ? Math.max(0.45, Math.min(1.0, speedErr * 0.3 + 0.72)) : 0.2;
-    const brake = speedErr < -4.0 ? Math.min(0.45, (-speedErr - 4.0) * 0.1) : 0;
+    const throttle =
+      speedErr > -0.5 ? Math.max(0.5, Math.min(1.0, speedErr * 0.3 + 0.76)) : 0.25;
+    const brake = speedErr < -4.2 ? Math.min(0.4, (-speedErr - 4.2) * 0.1) : 0;
 
     return {
       input: {
         throttle,
         brake,
-        lean: midSlope > 0.2 ? -0.2 : 0,
+        lean: midSlope > 0.18 ? -0.2 : 0,
       },
-      stateLabel: 'FULL SEND',
+      stateLabel: 'CRUISE',
+      mode: 'CRUISE',
+    };
+  }
+
+  private enterRunupBackup(currentX: number): void {
+    this.hillRetryCount++;
+    this.mode = 'RUNUP_BACKUP';
+    this.backupStartX = currentX;
+    this.backupTimer = 0;
+
+    if (this.hillRetryCount === 1) {
+      this.backupTargetDist = 12; // Attempt 1: 10-14m
+      this.backupMaxTime = 1.6;
+    } else if (this.hillRetryCount === 2) {
+      this.backupTargetDist = 21; // Attempt 2: 18-24m
+      this.backupMaxTime = 2.4;
+    } else {
+      this.backupTargetDist = 30; // Attempt 3+: 26-34m
+      this.backupMaxTime = 3.2;
+    }
+  }
+
+  private computeAirAlign(
+    physics: VehiclePhysics,
+    activeMode: AutoplayMode
+  ): AutoplayOutput {
+    const landX = this.predictLandingX(physics);
+    const landSlope = terrainSlopeAt(landX);
+    const targetAngle = Math.max(-0.62, Math.min(0.62, Math.atan(landSlope)));
+    let err = targetAngle - physics.angle;
+    while (err > Math.PI) err -= Math.PI * 2;
+    while (err < -Math.PI) err += Math.PI * 2;
+
+    const pd = err * 4.2 - physics.angularVel * 0.78;
+    const lean = Math.max(-1, Math.min(1, pd));
+
+    return {
+      input: {
+        throttle: 0,
+        brake: 0,
+        lean,
+      },
+      stateLabel: 'AIR ALIGN',
+      mode: activeMode,
     };
   }
 
