@@ -1,0 +1,6 @@
+{
+  "name": "APEX RIDGE",
+  "description": "Photorealistic 2.5D off-road hill-climb racing game with 120Hz suspension physics, procedural PBR biomes, and predictive Autoplay AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
