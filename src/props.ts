@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BIOMES, BiomeId, GameModeId } from './types';
+import { BIOMES, BiomeId, BridgeLoadPoint, GameModeId } from './types';
 import {
   CHUNK_WIDTH,
   createMulberry32,
@@ -62,7 +62,8 @@ export function getBridgeSpanForChunk(
 
 export function evaluateBridgeDeckAt(
   span: BridgeSpan,
-  x: number
+  x: number,
+  loads?: readonly BridgeLoadPoint[]
 ): { onBridge: boolean; deckY: number; slope: number } {
   if (x < span.startX || x > span.endX) {
     return { onBridge: false, deckY: terrainHeightAt(x), slope: terrainSlopeAt(x) };
@@ -70,10 +71,26 @@ export function evaluateBridgeDeckAt(
   const len = Math.max(0.1, span.endX - span.startX);
   const u = Math.max(0, Math.min(1, (x - span.startX) / len));
   const linearY = span.anchorY0 + (span.anchorY1 - span.anchorY0) * u;
-  const deckY = linearY - Math.sin(u * Math.PI) * span.sag;
-  const slope =
+  let deckY = linearY - Math.sin(u * Math.PI) * span.sag;
+  let slope =
     (span.anchorY1 - span.anchorY0) / len -
     (Math.PI / len) * Math.cos(u * Math.PI) * span.sag;
+
+  if (loads && loads.length > 0) {
+    for (let i = 0; i < loads.length; i++) {
+      const ld = loads[i];
+      if (ld.x < span.startX || ld.x > span.endX) continue;
+      const uLoad = Math.max(0, Math.min(1, (ld.x - span.startX) / len));
+      const envelope = Math.sin(uLoad * Math.PI);
+      const dx = x - ld.x;
+      const gauss = Math.exp(-(dx * dx) / 16);
+      const sagAmp = 0.24 * ld.weight * envelope;
+      deckY -= sagAmp * gauss;
+      // d(-sagAmp * exp(-dx^2/16))/dx = sagAmp * gauss * (dx / 8)
+      slope += sagAmp * gauss * (dx / 8);
+    }
+  }
+
   return { onBridge: true, deckY, slope };
 }
 
@@ -556,6 +573,42 @@ export class WorldPropsManager {
     if (shatteredNow > 0 && onPropShatter) {
       onPropShatter(shatteredNow, lastShatterX, lastShatterY);
     }
+  }
+
+  public checkRivalShatter(
+    x: number,
+    y: number,
+    vx: number,
+    laneZ: number,
+    particles: ParticleSystem
+  ): number {
+    if (Math.abs(laneZ) > 1.15) return 0; // Only cars near lane center shatter central crates
+    const curChunk = Math.floor(x / PROP_CHUNK_WIDTH);
+    let shatteredNow = 0;
+    for (let idx = curChunk - 1; idx <= curChunk + 1; idx++) {
+      const chunk = this.chunks.get(idx);
+      if (!chunk) continue;
+      for (const prop of chunk.destructibles) {
+        if (prop.hit) continue;
+        if (Math.abs(x - prop.x) < 1.85 && Math.abs(y - prop.y) < 1.65) {
+          prop.hit = true;
+          prop.mesh.visible = false;
+          shatteredNow++;
+          for (let p = 0; p < 5; p++) {
+            particles.spawnDust(
+              prop.x,
+              prop.y + 0.25,
+              laneZ + (Math.random() - 0.5) * 0.7,
+              vx * 0.42 + (Math.random() - 0.3) * 4.0,
+              2.0 + Math.random() * 3.0,
+              0.8,
+              false
+            );
+          }
+        }
+      }
+    }
+    return shatteredNow;
   }
 
   public dispose(): void {

@@ -1,4 +1,10 @@
-import { AIStateLabel, CollectibleItem, ControlInput, LookAheadSample } from './types';
+import {
+  AIStateLabel,
+  AiPersonalityId,
+  CollectibleItem,
+  ControlInput,
+  LookAheadSample,
+} from './types';
 import { terrainHeightAt, terrainSlopeAt } from './terrain';
 import { VehiclePhysics } from './physics';
 import { PROP_CHUNK_WIDTH, getBridgeSpanForChunk } from './props';
@@ -12,9 +18,17 @@ export type AutoplayMode =
   | 'MOMENTUM_CHARGE'
   | 'CREST_FEATHER'
   | 'AIR_ALIGN'
+  | 'STUNT_FLIP'
   | 'RUNUP_BACKUP'
   | 'RUNUP_CHARGE'
   | 'TIP_RECOVERY';
+
+export interface AutoplayPackContext {
+  inSlipstream?: boolean;
+  slipstreamCharge?: number;
+  rivalAheadClose?: boolean;
+  gapToAheadMeters?: number;
+}
 
 export interface AutoplayOutput {
   input: ControlInput;
@@ -48,6 +62,10 @@ export class PredictiveAutoplay {
   private tipInitialSign = 1; // +1 = rear tail tipped, -1 = front nose tipped
   private nitroEngaged = false;
 
+  // Stunt Showman air-flip commitment tracker
+  private stuntFlipDir: -1 | 0 | 1 = 0;
+  private stuntFlipStartRot = 0;
+
   public reset(): void {
     this.mode = 'CRUISE';
     this.hillRetryCount = 0;
@@ -67,6 +85,8 @@ export class PredictiveAutoplay {
     this.tipStartX = 0;
     this.tipInitialSign = 1;
     this.nitroEngaged = false;
+    this.stuntFlipDir = 0;
+    this.stuntFlipStartRot = 0;
   }
 
   public sampleLookAheadPoints(x: number, out?: LookAheadSample[]): LookAheadSample[] {
@@ -89,13 +109,19 @@ export class PredictiveAutoplay {
     physics: VehiclePhysics,
     collectibles: CollectibleItem[],
     dt: number,
-    ecoMode = false
+    ecoMode = false,
+    personality: AiPersonalityId = 'safe-explorer',
+    packContext?: AutoplayPackContext
   ): AutoplayOutput {
     const x = physics.x;
     const vx = physics.vx;
     const speed = Math.hypot(vx, physics.vy);
     const slopeNow = terrainSlopeAt(x);
     const relPitch = physics.relativePitch;
+
+    if (physics.groundedWheelCount > 0) {
+      this.stuntFlipDir = 0;
+    }
 
     if (!this.windowInitialized) {
       this.windowInitialized = true;
@@ -339,11 +365,10 @@ export class PredictiveAutoplay {
     }
 
     // ------------------------------------------------------------------
-    // 5. AIR_ALIGN (Ballistic Landing-Zone PD Controller)
+    // 5. AIR_ALIGN / STUNT_FLIP (Ballistic Landing-Zone PD Controller)
     // ------------------------------------------------------------------
     if (physics.groundedWheelCount === 0) {
-      this.mode = 'AIR_ALIGN';
-      return this.computeAirAlign(physics, 'AIR_ALIGN');
+      return this.computeAirControl(physics, personality, ecoMode, 'AIR_ALIGN');
     }
 
     // ------------------------------------------------------------------
@@ -400,6 +425,29 @@ export class PredictiveAutoplay {
       };
     }
 
+    // Pack Slipstream Pass: when drafting with high charge and clear horizon, fire Nitro overtake!
+    const slipCharge = packContext?.slipstreamCharge ?? 0;
+    const nitroNormNow = physics.getNitroNorm();
+    if (
+      !ecoMode &&
+      packContext?.inSlipstream &&
+      slipCharge >= 0.62 &&
+      nitroNormNow > 18 &&
+      sharpCrestRisk < 0.45 &&
+      Math.abs(relPitch) < 0.34
+    ) {
+      this.mode = 'MOMENTUM_CHARGE';
+      this.nitroEngaged = true;
+      const targetAngle = Math.max(-0.5, Math.min(0.55, Math.atan(slopeNow) - 0.06));
+      const err = targetAngle - physics.angle;
+      const lean = Math.max(-0.9, Math.min(0.3, err * 3.0 - physics.angularVel * 0.48));
+      return {
+        input: { throttle: 1.0, brake: 0, lean, nitro: true },
+        stateLabel: 'SLIPSTREAM PASS',
+        mode: 'MOMENTUM_CHARGE',
+      };
+    }
+
     // Proactive Steep-Hill Pre-Charge (MOMENTUM_CHARGE)
     // Never brake in a valley before a big climb — hold 100% throttle early!
     const bigHillAhead =
@@ -416,15 +464,25 @@ export class PredictiveAutoplay {
     const throttleClamp =
       isHighWheelieRig && relPitch > 0.34 ? 0.62 : 1.0;
 
-    if (bigHillAhead && !(sharpCrestRisk > 0.54 && vx > 17.5 && slopeNow > 0.24)) {
+    const crestFeatherThreshold =
+      personality === 'speedrunner' ? 0.68 : personality === 'stunt-showman' ? 0.64 : 0.54;
+    if (bigHillAhead && !(sharpCrestRisk > crestFeatherThreshold && vx > 17.5 && slopeNow > 0.24)) {
       this.mode = 'MOMENTUM_CHARGE';
       const nitroNorm = physics.getNitroNorm();
       const steepClimbNeed = ecoMode
         ? peakForwardSlope >= 0.42 && slopeNow >= 0.28
-        : slopeNow >= 0.22 || nearSlope >= 0.28 || cumulativeClimb >= 5.2;
-      if (sharpCrestRisk >= 0.42 || nitroNorm < (ecoMode ? 30 : 10) || Math.abs(relPitch) > 0.36) {
+        : personality === 'speedrunner'
+          ? slopeNow >= 0.12 || nearSlope >= 0.18 || cumulativeClimb >= 3.4
+          : personality === 'stunt-showman'
+            ? slopeNow >= 0.16 || nearSlope >= 0.22 || sharpCrestRisk > 0.3
+            : slopeNow >= 0.22 || nearSlope >= 0.28 || cumulativeClimb >= 5.2;
+      if (
+        (personality === 'safe-explorer' && sharpCrestRisk >= 0.42) ||
+        nitroNorm < (ecoMode ? 30 : 10) ||
+        Math.abs(relPitch) > 0.38
+      ) {
         this.nitroEngaged = false;
-      } else if (steepClimbNeed && nitroNorm > (ecoMode ? 45 : 30) && physics.groundedWheelCount > 0) {
+      } else if (steepClimbNeed && nitroNorm > (ecoMode ? 45 : 25) && physics.groundedWheelCount > 0) {
         this.nitroEngaged = true;
       }
 
@@ -441,16 +499,28 @@ export class PredictiveAutoplay {
       };
     }
 
-    this.nitroEngaged = false;
+    // Speedrunner / Showman flat-out Nitro burst when holding high tank (>52%)
+    const straightBurst =
+      !ecoMode &&
+      personality !== 'safe-explorer' &&
+      nitroNormNow > (personality === 'speedrunner' ? 46 : 62) &&
+      sharpCrestRisk < 0.34 &&
+      Math.abs(relPitch) < 0.25 &&
+      vx > 11;
+    this.nitroEngaged = straightBurst;
 
-    // Crest Feathering (only on sharp crests without a major follow-up climb)
-    if (sharpCrestRisk > 0.5 && vx > 15.5) {
+    // Crest Feathering (safe-explorer feathers conservatively; speedrunner pushes harder)
+    const crestRiskMin =
+      personality === 'speedrunner' ? 0.66 : personality === 'stunt-showman' ? 0.62 : 0.48;
+    const crestVelMin =
+      personality === 'speedrunner' ? 21.0 : personality === 'stunt-showman' ? 19.5 : 15.5;
+    if (sharpCrestRisk > crestRiskMin && vx > crestVelMin) {
       this.mode = 'CREST_FEATHER';
-      const excess = vx - 14.5;
+      const excess = vx - (crestVelMin - 1.0);
       return {
         input: {
-          throttle: excess > 3.5 ? 0 : 0.28,
-          brake: excess > 2.5 ? Math.min(0.55, excess * 0.12) : 0,
+          throttle: excess > 3.5 ? 0 : 0.3,
+          brake: excess > 2.5 ? Math.min(0.5, excess * 0.11) : 0,
           lean: -0.45,
           nitro: false,
         },
@@ -465,26 +535,34 @@ export class PredictiveAutoplay {
 
     // Normal Rolling Cruise (CRUISE)
     this.mode = 'CRUISE';
+    const baseCruiseMax =
+      personality === 'speedrunner' ? 29.5 : personality === 'stunt-showman' ? 27.0 : 24.5;
     const maxSafeCruise = ecoMode
       ? farSlope < -0.25
         ? 17.5
         : 20.5
       : farSlope < -0.25
-      ? 20.5
-      : 25.0;
+      ? baseCruiseMax - 3.5
+      : baseCruiseMax;
     const speedErr = maxSafeCruise - vx;
     let throttle =
-      speedErr > -0.5 ? Math.max(0.42, Math.min(ecoMode && slopeNow < 0.08 ? 0.78 : 1.0, speedErr * 0.3 + 0.72)) : 0.22;
+      speedErr > -0.5
+        ? Math.max(
+            0.42,
+            Math.min(ecoMode && slopeNow < 0.08 ? 0.78 : 1.0, speedErr * 0.3 + 0.74)
+          )
+        : 0.25;
     if (isHighWheelieRig && relPitch > 0.32) {
       throttle = Math.min(throttle, 0.58);
     }
-    const brake = speedErr < -4.2 ? Math.min(0.4, (-speedErr - 4.2) * 0.1) : 0;
+    const brake = speedErr < -4.5 ? Math.min(0.38, (-speedErr - 4.5) * 0.1) : 0;
 
     return {
       input: {
         throttle,
         brake,
         lean: relPitch > wheelieGuardPitch ? -0.45 : midSlope > 0.18 ? -0.2 : 0,
+        nitro: straightBurst,
       },
       stateLabel: onBridge ? 'BRIDGE CROSS' : 'CRUISE',
       mode: 'CRUISE',
@@ -509,11 +587,59 @@ export class PredictiveAutoplay {
     }
   }
 
-  private computeAirAlign(
+  private computeAirControl(
     physics: VehiclePhysics,
+    personality: AiPersonalityId,
+    ecoMode: boolean,
     activeMode: AutoplayMode
   ): AutoplayOutput {
-    const landX = this.predictLandingX(physics);
+    const airPrediction = this.predictLanding(physics);
+    const altitude = Math.max(0, physics.y - terrainHeightAt(physics.x));
+    const speed = Math.hypot(physics.vx, physics.vy);
+
+    // Stunt Showman initiates a clean full-rotation backflip/frontflip when safe air window exists
+    if (
+      personality === 'stunt-showman' &&
+      !ecoMode &&
+      activeMode === 'AIR_ALIGN' &&
+      this.stuntFlipDir === 0 &&
+      altitude > 2.6 &&
+      airPrediction.remainingTime > 0.95 &&
+      physics.vy > 0.6 &&
+      speed > 10.5
+    ) {
+      this.stuntFlipDir = physics.vx >= 16 ? -1 : 1; // -1 = frontflip, +1 = backflip
+      this.stuntFlipStartRot = physics.angle;
+    }
+
+    if (this.stuntFlipDir !== 0 && airPrediction.remainingTime > 0.42) {
+      const turned = Math.abs(physics.angle - this.stuntFlipStartRot);
+      // Stop committing once almost around or close to ground
+      if (turned < Math.PI * 1.48) {
+        this.mode = 'STUNT_FLIP';
+        return {
+          input: {
+            throttle: 0,
+            brake: 0,
+            lean: this.stuntFlipDir,
+          },
+          stateLabel: 'STUNT FLIP',
+          mode: 'STUNT_FLIP',
+        };
+      }
+      this.stuntFlipDir = 0;
+    }
+
+    this.mode = activeMode;
+    return this.computeAirAlign(physics, activeMode, airPrediction.landX);
+  }
+
+  private computeAirAlign(
+    physics: VehiclePhysics,
+    activeMode: AutoplayMode,
+    precomputedLandX?: number
+  ): AutoplayOutput {
+    const landX = precomputedLandX ?? this.predictLandingX(physics);
     const landSlope = terrainSlopeAt(landX);
     const targetAngle = Math.max(-0.62, Math.min(0.62, Math.atan(landSlope)));
     let err = targetAngle - physics.angle;
@@ -534,22 +660,26 @@ export class PredictiveAutoplay {
     };
   }
 
-  private predictLandingX(physics: VehiclePhysics): number {
+  private predictLanding(physics: VehiclePhysics): { landX: number; remainingTime: number } {
     let px = physics.x;
     let py = physics.y;
-    let pvx = physics.vx;
+    const pvx = physics.vx;
     let pvy = physics.vy;
     const dt = 0.05;
 
-    for (let i = 0; i < 40; i++) {
+    for (let i = 1; i <= 48; i++) {
       pvy -= GRAVITY * dt;
       px += pvx * dt;
       py += pvy * dt;
       const gy = terrainHeightAt(px);
       if (py <= gy + 0.65) {
-        return px;
+        return { landX: px, remainingTime: i * dt };
       }
     }
-    return px;
+    return { landX: px, remainingTime: 2.4 };
+  }
+
+  private predictLandingX(physics: VehiclePhysics): number {
+    return this.predictLanding(physics).landX;
   }
 }

@@ -132,11 +132,17 @@ export interface DirectorCameraPose {
   shotName: string;
 }
 
+export interface DirectorBattleContext {
+  closeRivalX: number;
+  closeRivalGap: number;
+}
+
 export class DirectorController {
   private shotIndex = 0;
   private shotElapsed = 0;
   private shotDuration = 8.5;
   private wasAirborne = false;
+  public battleFrameBlend = 0;
 
   public slowMoState: BigAirSlowMoState = {
     active: false,
@@ -150,6 +156,7 @@ export class DirectorController {
     this.shotElapsed = 0;
     this.shotDuration = 8.5;
     this.wasAirborne = false;
+    this.battleFrameBlend = 0;
     this.slowMoState = {
       active: false,
       timer: 0,
@@ -185,11 +192,21 @@ export class DirectorController {
     };
   }
 
-  public updateCamera(physics: VehiclePhysics, rawDt: number): DirectorCameraPose {
+  public updateCamera(
+    physics: VehiclePhysics,
+    rawDt: number,
+    battleContext?: DirectorBattleContext | null
+  ): DirectorCameraPose {
     const groundUnder = terrainHeightAt(physics.x);
     const altitude = Math.max(0, physics.y - groundUnder);
     const speed = Math.hypot(physics.vx, physics.vy);
     const airborne = physics.groundedCount === 0 && altitude > 1.8;
+
+    const battleTarget =
+      battleContext && battleContext.closeRivalGap < 14
+        ? Math.max(0, Math.min(1, 1 - battleContext.closeRivalGap / 14))
+        : 0;
+    this.battleFrameBlend += (battleTarget - this.battleFrameBlend) * Math.min(1, rawDt * 3.5);
 
     this.shotElapsed += rawDt;
 
@@ -205,9 +222,17 @@ export class DirectorController {
     const vxClamp = Math.max(-4, Math.min(18, physics.vx));
     const sway = Math.sin(this.shotElapsed * 0.42) * 0.65;
 
-    let rawX = physics.x + shot.offsetX + vxClamp * 0.16;
-    let rawY = physics.y + shot.offsetY + altitude * 0.25 + sway * 0.2;
-    let rawZ = shot.offsetZ + Math.min(4.5, speed * 0.12 + altitude * 0.4);
+    const battleCenterBias =
+      battleContext && this.battleFrameBlend > 0.02
+        ? (battleContext.closeRivalX - physics.x) * 0.32 * this.battleFrameBlend
+        : 0;
+
+    let rawX = physics.x + shot.offsetX + vxClamp * 0.16 + battleCenterBias;
+    let rawY = physics.y + shot.offsetY + altitude * 0.25 + sway * 0.2 + this.battleFrameBlend * 0.55;
+    const rawZ =
+      shot.offsetZ +
+      Math.min(4.5, speed * 0.12 + altitude * 0.4) +
+      this.battleFrameBlend * 2.4;
 
     if (shot.id === 'hero34' && physics.vx < -1.0) {
       // If reversing during run-up backup, swing smoothly behind instead of clipping ahead
@@ -217,7 +242,7 @@ export class DirectorController {
     const groundAtCam = terrainHeightAt(rawX);
     rawY = clampDirectorCameraY(rawY, groundAtCam, rawZ);
 
-    const targetX = physics.x + shot.targetOffsetX + vxClamp * 0.14;
+    const targetX = physics.x + shot.targetOffsetX + vxClamp * 0.14 + battleCenterBias;
     const targetY = physics.y + shot.targetOffsetY;
 
     const slowMoZoom = this.slowMoState.active ? -3.8 : 0;
@@ -225,7 +250,7 @@ export class DirectorController {
     return {
       desiredPos: new THREE.Vector3(rawX, rawY, rawZ),
       desiredTarget: new THREE.Vector3(targetX, targetY, 0),
-      fovBias: shot.fovBias + slowMoZoom,
+      fovBias: shot.fovBias + slowMoZoom + this.battleFrameBlend * 2.0,
       shotName: shot.name,
     };
   }

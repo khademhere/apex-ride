@@ -85,8 +85,161 @@ export type AIStateLabel =
   | 'FULL SEND'
   | 'TIP RECOVERY'
   | 'BRIDGE CROSS'
+  | 'STUNT FLIP'
+  | 'SLIPSTREAM PASS'
   | `RUN-UP BACKUP (${number}/3)`
   | 'MANUAL';
+
+export type AiPersonalityId = 'safe-explorer' | 'stunt-showman' | 'speedrunner';
+
+export interface UserAppPrefs {
+  version: 1;
+  skipIntroScreen: boolean;
+  showGpuMemory: boolean;
+  aiPersonality: AiPersonalityId;
+}
+
+export interface BenchmarkRecommendation {
+  recommendedPreset: GraphicsPreset;
+  recommendedScale: ResolutionScale;
+  reason: string;
+}
+
+export interface BenchmarkReport {
+  timestamp: number;
+  durationSec: number;
+  seedCode: string;
+  gpuName: string;
+  isSoftwareGl: boolean;
+  preset: GraphicsPreset;
+  scale: ResolutionScale;
+  renderWidth: number;
+  renderHeight: number;
+  totalFrames: number;
+  avgFps: number;
+  onePercentLowFps: number;
+  pointOnePercentLowFps: number;
+  minFrameMs: number;
+  maxFrameMs: number;
+  drawCalls: number;
+  triangles: number;
+  sparklineFps: number[];
+  recommendation: BenchmarkRecommendation;
+}
+
+export interface MemorySnapshot {
+  geometries: number;
+  textures: number;
+  programs: number;
+  calls: number;
+  triangles: number;
+}
+
+export type RivalCount = 0 | 1 | 2 | 3;
+export type RivalCollisionMode = 'parallel-lanes' | 'same-lane-contact';
+export type PackPacingMode = 'pure-sim' | 'close-pack';
+
+export interface PackRaceConfig {
+  version: 1;
+  rivalCount: RivalCount;
+  collisionMode: RivalCollisionMode;
+  pacingMode: PackPacingMode;
+  showRivalTags: boolean;
+}
+
+export interface RivalIdentity {
+  slot: number;
+  id: string;
+  name: string;
+  colorHex: string;
+  vehicleId: VehicleId;
+  personality: AiPersonalityId;
+  laneZ: number;
+}
+
+export interface RivalRuntimeState {
+  slot: number;
+  identity: RivalIdentity;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  speedKmh: number;
+  angle: number;
+  nitroActive: boolean;
+  brakeInput: number;
+  aiState: AIStateLabel;
+  distance: number;
+  gapToPlayerMeters: number;
+  wrecked: boolean;
+  respawning: boolean;
+  fadeAlpha: number;
+  overtakeCount: number;
+  peakSpeedKmh: number;
+  airTimeTotal: number;
+  bridgesCrossed: number;
+  wheelCount: number;
+  wheelOffsets: [number, number, number];
+  wheelSpins: [number, number, number];
+}
+
+export interface SlipstreamTelemetry {
+  active: boolean;
+  charge: number;
+  targetName: string | null;
+  distanceMeters: number | null;
+}
+
+export interface BridgeLoadPoint {
+  x: number;
+  weight: number;
+}
+
+export interface RaceStandingsEntry {
+  isPlayer: boolean;
+  slot: number;
+  rank: number;
+  name: string;
+  colorHex: string;
+  vehicleName: string;
+  distance: number;
+  gapMeters: number;
+  gapSec: number | null;
+  speedKmh: number;
+  peakSpeedKmh: number;
+  airTimeTotal: number;
+  bridgesCrossed: number;
+  overtakes: number;
+  nitroActive: boolean;
+  statusTag: string;
+  finished: boolean;
+  finishTimeSec: number | null;
+}
+
+export interface ReplayRivalSnapshot {
+  active: boolean;
+  vehicleId: VehicleId;
+  colorHex: string;
+  x: number;
+  y: number;
+  rot: number;
+  laneZ: number;
+  wheelCount: number;
+  wheelOffsets: [number, number, number];
+  wheelSpins: [number, number, number];
+  nitroIntensity: number;
+}
+
+export interface PackTelemetrySummary {
+  playerRank: number;
+  totalCars: number;
+  slipstream: SlipstreamTelemetry;
+  standings: RaceStandingsEntry[];
+  overtakes: number;
+  peakSpeedKmh: number;
+  airTimeTotal: number;
+  bridgesCrossed: number;
+}
 
 export interface BiomeConfig {
   id: BiomeId;
@@ -265,6 +418,16 @@ export interface TelemetrySnapshot {
   fuelBurnedTotalPct: number;
   combo: ComboState;
   activeToast: ToastNotification | null;
+  // Prompt 10, 11 & 11.1 additions
+  aiPersonality: AiPersonalityId;
+  skipIntroScreen: boolean;
+  showGpuMemory: boolean;
+  gpuMemory: MemorySnapshot;
+  benchmarkRunning: boolean;
+  benchmarkProgressSec: number;
+  packConfig: PackRaceConfig;
+  packSummary: PackTelemetrySummary;
+  photoFocusLabel: string;
 }
 
 export type WearKind = 'mud' | 'ash' | 'canyon-dust' | 'frost';

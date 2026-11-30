@@ -256,22 +256,32 @@ export class TerrainManager {
   private beaconGroup: THREE.Group | null = null;
   private beaconMat: THREE.MeshBasicMaterial | null = null;
 
+  private readonly terrainSlopeUniforms = {
+    uShoulderColor: { value: new THREE.Color(0x52483e) },
+    uCliffColor: { value: new THREE.Color(0x4b423a) },
+  };
+
   constructor(textures: ProceduralTextureLibrary, initialBiome: BiomeId) {
     this.textures = textures;
     this.biomeId = initialBiome;
 
     const biome = BIOMES[initialBiome];
     const bTex = this.textures.getBiomeTextures(initialBiome);
+    this.terrainSlopeUniforms.uShoulderColor.value.set(biome.shoulderColor);
+    this.terrainSlopeUniforms.uCliffColor.value.set(biome.cliffBaseColor);
 
     this.roadMaterial = new THREE.MeshStandardMaterial({
       color: new THREE.Color(biome.surfaceTint),
       map: bTex.surfaceAlbedo,
       normalMap: bTex.surfaceNormal,
-      normalScale: new THREE.Vector2(1.15, 1.15),
+      normalScale: new THREE.Vector2(1.25, 1.25),
       roughnessMap: bTex.surfaceRoughness,
+      aoMap: bTex.surfaceAO,
+      aoMapIntensity: 0.65,
       roughness: biome.surfaceRoughnessBase,
       metalness: 0.05,
     });
+    this.attachTerrainTriplanarShader(this.roadMaterial, true);
 
     this.shoulderMaterial = new THREE.MeshStandardMaterial({
       color: new THREE.Color(biome.shoulderColor),
@@ -283,7 +293,9 @@ export class TerrainManager {
       color: 0xffffff,
       map: bTex.cliffAlbedo,
       normalMap: bTex.cliffNormal,
-      normalScale: new THREE.Vector2(1.4, 1.4),
+      normalScale: new THREE.Vector2(1.45, 1.45),
+      aoMap: bTex.cliffAO,
+      aoMapIntensity: 0.72,
       emissiveMap: bTex.cliffEmissive,
       emissive: new THREE.Color(biome.emissiveColor),
       emissiveIntensity: biome.emissiveIntensity,
@@ -291,6 +303,7 @@ export class TerrainManager {
       metalness: 0.06,
       vertexColors: true,
     });
+    this.attachTerrainTriplanarShader(this.cliffMaterial, false);
 
     this.rockMaterial = new THREE.MeshStandardMaterial({
       color: new THREE.Color(biome.rockColor),
@@ -486,15 +499,100 @@ export class TerrainManager {
     this.mountainLayers[2].add(this.beaconGroup);
   }
 
+  private attachTerrainTriplanarShader(
+    mat: THREE.MeshStandardMaterial,
+    isRoad: boolean
+  ): void {
+    mat.customProgramCacheKey = () => `apex-terrain-triplanar-${isRoad ? 'road' : 'cliff'}`;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uShoulderColor = this.terrainSlopeUniforms.uShoulderColor;
+      shader.uniforms.uCliffColor = this.terrainSlopeUniforms.uCliffColor;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vTerrainWorldPos;
+          varying vec3 vTerrainWorldNormal;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+          vec4 tWorldPos = modelMatrix * vec4(transformed, 1.0);
+          vTerrainWorldPos = tWorldPos.xyz;
+          vTerrainWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform vec3 uShoulderColor;
+          uniform vec3 uCliffColor;
+          varying vec3 vTerrainWorldPos;
+          varying vec3 vTerrainWorldNormal;
+          float tHash21(vec2 p) {
+            p = fract(p * vec2(123.34, 456.21));
+            p += dot(p, p + 45.32);
+            return fract(p.x * p.y);
+          }
+          float tMacroNoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float a = tHash21(i);
+            float b = tHash21(i + vec2(1.0, 0.0));
+            float c = tHash21(i + vec2(0.0, 1.0));
+            float d = tHash21(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+          }`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          float slopeWeight = smoothstep(0.42, 0.78, clamp(vTerrainWorldNormal.y, 0.0, 1.0));
+          float macroBreakup = tMacroNoise(vTerrainWorldPos.xz * 0.045);
+          diffuseColor.rgb *= (0.86 + macroBreakup * 0.28);
+          ${
+            isRoad
+              ? `float zBevel = smoothstep(3.15, ${ROAD_HALF_WIDTH.toFixed(2)}, abs(vTerrainWorldPos.z));
+          diffuseColor.rgb = mix(diffuseColor.rgb, uCliffColor * (0.9 + macroBreakup * 0.22), (1.0 - slopeWeight) * 0.42);
+          diffuseColor.rgb = mix(diffuseColor.rgb, uShoulderColor * (0.85 + macroBreakup * 0.25), zBevel * 0.65);`
+              : `diffuseColor.rgb = mix(diffuseColor.rgb, uShoulderColor, slopeWeight * 0.25);`
+          }`
+        );
+    };
+    mat.needsUpdate = true;
+  }
+
+  public refreshTextures(): void {
+    const bTex = this.textures.getBiomeTextures(this.biomeId);
+    this.roadMaterial.map = bTex.surfaceAlbedo;
+    this.roadMaterial.normalMap = bTex.surfaceNormal;
+    this.roadMaterial.roughnessMap = bTex.surfaceRoughness;
+    this.roadMaterial.aoMap = bTex.surfaceAO;
+    this.roadMaterial.needsUpdate = true;
+
+    this.cliffMaterial.map = bTex.cliffAlbedo;
+    this.cliffMaterial.normalMap = bTex.cliffNormal;
+    this.cliffMaterial.aoMap = bTex.cliffAO;
+    this.cliffMaterial.emissiveMap = bTex.cliffEmissive;
+    this.cliffMaterial.needsUpdate = true;
+  }
+
   public setBiome(biomeId: BiomeId): void {
     this.biomeId = biomeId;
     const biome = BIOMES[biomeId];
     const bTex = this.textures.getBiomeTextures(biomeId);
 
+    this.terrainSlopeUniforms.uShoulderColor.value.set(biome.shoulderColor);
+    this.terrainSlopeUniforms.uCliffColor.value.set(biome.cliffBaseColor);
+
     this.roadMaterial.color.set(biome.surfaceTint);
     this.roadMaterial.map = bTex.surfaceAlbedo;
     this.roadMaterial.normalMap = bTex.surfaceNormal;
     this.roadMaterial.roughnessMap = bTex.surfaceRoughness;
+    this.roadMaterial.aoMap = bTex.surfaceAO;
     this.roadMaterial.roughness = biome.surfaceRoughnessBase;
     this.roadMaterial.needsUpdate = true;
 
@@ -502,6 +600,7 @@ export class TerrainManager {
 
     this.cliffMaterial.map = bTex.cliffAlbedo;
     this.cliffMaterial.normalMap = bTex.cliffNormal;
+    this.cliffMaterial.aoMap = bTex.cliffAO;
     this.cliffMaterial.emissiveMap = bTex.cliffEmissive;
     this.cliffMaterial.emissive.set(biome.emissiveColor);
     this.cliffMaterial.emissiveIntensity = biome.emissiveIntensity;
@@ -670,6 +769,7 @@ export class TerrainManager {
     const roadGeo = new THREE.BufferGeometry();
     roadGeo.setAttribute('position', new THREE.BufferAttribute(roadPos, 3));
     roadGeo.setAttribute('uv', new THREE.BufferAttribute(roadUv, 2));
+    roadGeo.setAttribute('uv2', new THREE.BufferAttribute(roadUv, 2));
     roadGeo.setIndex(roadIdx);
     roadGeo.computeVertexNormals();
     const roadMesh = new THREE.Mesh(roadGeo, this.roadMaterial);
@@ -773,6 +873,7 @@ export class TerrainManager {
     const cliffGeo = new THREE.BufferGeometry();
     cliffGeo.setAttribute('position', new THREE.BufferAttribute(cliffPos, 3));
     cliffGeo.setAttribute('uv', new THREE.BufferAttribute(cliffUv, 2));
+    cliffGeo.setAttribute('uv2', new THREE.BufferAttribute(cliffUv, 2));
     cliffGeo.setAttribute('color', new THREE.BufferAttribute(cliffColors, 3));
     cliffGeo.setIndex(cliffIdx);
     cliffGeo.computeVertexNormals();

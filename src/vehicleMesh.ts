@@ -16,6 +16,16 @@ import {
   getWearProfileForBiome,
 } from './vehicleWear';
 import { BiomeId } from './types';
+import {
+  DriverRigHandle,
+  MudflapHandle,
+  buildMechanicalSubassemblies,
+} from './vehicleRig';
+
+export interface VehicleRigOptions {
+  isGhost?: boolean;
+  disableSpotLight?: boolean;
+}
 
 interface WheelVisualPair {
   localX: number;
@@ -33,8 +43,13 @@ interface WheelVisualPair {
   damperRodRight: THREE.Mesh;
   armLeft: THREE.Mesh;
   armRight: THREE.Mesh;
+  upperArmLeft: THREE.Mesh;
+  upperArmRight: THREE.Mesh;
+  reservoirLeft: THREE.Mesh;
+  reservoirRight: THREE.Mesh;
   upperMountLocal: THREE.Vector3;
   armPivotLocal: THREE.Vector3;
+  upperArmPivotLocal: THREE.Vector3;
 }
 
 const _vA = new THREE.Vector3();
@@ -71,6 +86,15 @@ export class VehicleRig {
   private turboHeat = 0;
   private underglowEnabled = false;
   private isHologram = false;
+  private isGhostRig = false;
+  private spotLightDisabled = false;
+  private laneZ = 0;
+  private fadeOpacity = 1;
+  private prevVx = 0;
+  private prevVy = 0;
+  private driverRig: DriverRigHandle | null = null;
+  private mudflapHandle: MudflapHandle | null = null;
+  private simTimeAccum = 0;
   private currentLivery: VehicleLivery | null = null;
   private baseClearcoat = 1.0;
   private baseClearcoatRoughness = 0.08;
@@ -82,8 +106,14 @@ export class VehicleRig {
 
   private readonly springBaseLen = 0.65;
 
-  constructor(textures: SharedVehicleTextures, initialVehicle: VehicleId) {
+  constructor(
+    textures: SharedVehicleTextures,
+    initialVehicle: VehicleId,
+    options: VehicleRigOptions = {}
+  ) {
     this.textures = textures;
+    this.isGhostRig = Boolean(options.isGhost);
+    this.spotLightDisabled = Boolean(options.disableSpotLight);
     const vid = normalizeVehicleId(initialVehicle);
     this.spec = VEHICLES[vid];
 
@@ -163,6 +193,47 @@ export class VehicleRig {
     };
 
     this.buildVehicle(vid);
+  }
+
+  public setLaneZ(z: number): void {
+    this.laneZ = z;
+  }
+
+  public getLaneZ(): number {
+    return this.laneZ;
+  }
+
+  public setSpotLightEnabled(enabled: boolean): void {
+    this.spotLightDisabled = !enabled;
+    if (!enabled) {
+      this.headlightSpot.visible = false;
+      this.headlightSpot.intensity = 0;
+    } else if (!this.isHologram) {
+      this.headlightSpot.visible = true;
+    }
+  }
+
+  public setFadeOpacity(alpha: number): void {
+    const clamped = Math.max(0.05, Math.min(1, alpha));
+    if (Math.abs(clamped - this.fadeOpacity) < 0.01) return;
+    this.fadeOpacity = clamped;
+    const isFaded = clamped < 0.99;
+    const applyGroup = (grp: THREE.Group) => {
+      grp.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          if (this.beamMeshes.includes(m)) return;
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          for (const mat of mats) {
+            if (!mat) continue;
+            mat.transparent = isFaded;
+            mat.opacity = clamped;
+          }
+        }
+      });
+    };
+    applyGroup(this.chassisGroup);
+    applyGroup(this.suspensionGroup);
   }
 
   public setVehicle(vehicleId: VehicleId): void {
@@ -332,7 +403,13 @@ export class VehicleRig {
           ? 1
           : 0
         : Math.max(0, Math.min(1, nightStrength));
-    this.headlightSpot.intensity = 2.6 + s * 22.0;
+    if (this.spotLightDisabled) {
+      this.headlightSpot.visible = false;
+      this.headlightSpot.intensity = 0;
+    } else {
+      this.headlightSpot.visible = true;
+      this.headlightSpot.intensity = 2.6 + s * 22.0;
+    }
     for (const beam of this.beamMeshes) {
       const mat = beam.material as THREE.MeshBasicMaterial;
       mat.opacity = 0.015 + s * 0.065;
@@ -390,6 +467,8 @@ export class VehicleRig {
     this.rimMat = null;
     this.neonRimMat = null;
     this.turboHeatMat = null;
+    this.driverRig = null;
+    this.mudflapHandle = null;
   }
 
   private buildVehicle(vehicleId: VehicleId): void {
@@ -563,6 +642,18 @@ export class VehicleRig {
       );
       this.wheelPairs.push(pair);
     }
+
+    // Mechanical sub-assemblies, fluttering mudflaps, and live 3D driver
+    const mech = buildMechanicalSubassemblies(
+      spec,
+      this.chassisGroup,
+      steelMat,
+      chromeMat,
+      accentMat,
+      this.isGhostRig
+    );
+    this.driverRig = mech.driver;
+    this.mudflapHandle = mech.mudflaps;
 
     // Headlight spot orientation (soft wide falloff, no harsh polygon edge)
     const frontX = spec.chassisLength * 0.48;
@@ -1209,9 +1300,21 @@ export class VehicleRig {
       );
       arm.rotation.y = Math.PI / 2;
 
-      this.suspensionGroup.add(spring, damperTop, damperRod, arm);
+      const upperArm = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.024, 0.024, 1.0, 6),
+        steelMat
+      );
+      const reservoir = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.032, 0.032, 0.20, 8),
+        springMat
+      );
+      if (this.isGhostRig) {
+        reservoir.visible = false;
+      }
 
-      return { hubGroup, spinGroup, spring, damperTop, damperRod, arm };
+      this.suspensionGroup.add(spring, damperTop, damperRod, arm, upperArm, reservoir);
+
+      return { hubGroup, spinGroup, spring, damperTop, damperRod, arm, upperArm, reservoir };
     };
 
     const left = createSideWheel(trackHalf);
@@ -1233,8 +1336,13 @@ export class VehicleRig {
       damperRodRight: right.damperRod,
       armLeft: left.arm,
       armRight: right.arm,
+      upperArmLeft: left.upperArm,
+      upperArmRight: right.upperArm,
+      reservoirLeft: left.reservoir,
+      reservoirRight: right.reservoir,
       upperMountLocal: new THREE.Vector3(localX * 0.9, localY + 0.62, 0),
       armPivotLocal: new THREE.Vector3(localX * 0.48, localY - 0.05, 0),
+      upperArmPivotLocal: new THREE.Vector3(localX * 0.60, localY + 0.24, 0),
     };
   }
 
@@ -1263,14 +1371,32 @@ export class VehicleRig {
     const cx = physics.prevX + (physics.x - physics.prevX) * alpha;
     const cy = physics.prevY + (physics.y - physics.prevY) * alpha;
     const cAngle = physics.prevAngle + (physics.angle - physics.prevAngle) * alpha;
+    const lz = this.laneZ;
 
-    this.chassisGroup.position.set(cx, cy, 0);
+    this.chassisGroup.position.set(cx, cy, lz);
     this.chassisGroup.rotation.set(0, 0, cAngle);
     this.chassisGroup.updateMatrixWorld(true);
 
+    // Driver G-force response & mudflap velocity flutter
+    const dtApprox = 1 / 60;
+    this.simTimeAccum += dtApprox;
+    const ax = (physics.vx - this.prevVx) * 18;
+    const ay = (physics.vy - this.prevVy) * 18;
+    this.prevVx = physics.vx;
+    this.prevVy = physics.vy;
+    const speedMs = Math.hypot(physics.vx, physics.vy);
+    this.driverRig?.updateGForce(
+      ax,
+      ay,
+      physics.nitroActive ? 1 : 0.4,
+      brakeInput,
+      dtApprox
+    );
+    this.mudflapHandle?.updateFlutter(speedMs, physics.groundedWheelCount, this.simTimeAccum);
+
     // Braking visual glow on taillights and thermal brake rotors
     this.taillightMat.emissiveIntensity = brakeInput > 0.1 ? 3.8 : 0.75;
-    const speedKmh = Math.hypot(physics.vx, physics.vy) * 3.6;
+    const speedKmh = speedMs * 3.6;
     const slope = terrainSlopeAt(cx);
     const downhillFactor = slope < -0.08 ? 1 + Math.min(1.2, Math.abs(slope) * 2.2) : 1.0;
     const brakingHeatTarget =
@@ -1289,33 +1415,33 @@ export class VehicleRig {
     // Contact shadow & underglow grounded flush on terrain directly under chassis
     const gy = terrainHeightAt(cx);
     const clearance = Math.max(0, cy - gy - 0.5);
-    this.contactShadow.position.set(cx, gy + 0.05, 0);
+    this.contactShadow.position.set(cx, gy + 0.05, lz);
     this.contactShadow.rotation.z = Math.atan(slope);
     const shadowOpacity = Math.max(0.05, 0.56 - clearance * 0.11);
-    (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = shadowOpacity;
+    (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = shadowOpacity * this.fadeOpacity;
     const shadowScale = 1 + clearance * 0.12;
     this.contactShadow.scale.set(shadowScale, shadowScale, 1);
 
     if (this.underglowEnabled && !this.isHologram) {
-      const ugFade = Math.max(0.15, 1.0 - clearance * 0.25);
+      const ugFade = Math.max(0.15, 1.0 - clearance * 0.25) * this.fadeOpacity;
       this.underglowQuad.visible = true;
-      this.underglowQuad.position.set(cx, gy + 0.068, 0);
+      this.underglowQuad.position.set(cx, gy + 0.068, lz);
       this.underglowQuad.rotation.z = Math.atan(slope);
       this.underglowQuadMat.opacity = 0.65 * ugFade;
       this.underglowLight.visible = true;
-      this.underglowLight.position.set(cx, Math.max(gy + 0.35, cy - 0.35), 0);
+      this.underglowLight.position.set(cx, Math.max(gy + 0.35, cy - 0.35), lz);
       this.underglowLight.intensity = 4.6 * ugFade;
     }
 
-    // Sync each wheel hub, spin, coilover spring, hydraulic damper, and control arm
+    // Sync each wheel hub, spin, coilover spring, hydraulic damper, upper/lower A-arm & reservoir
     const trackHalf = this.spec.chassisWidth * 0.48;
     for (let i = 0; i < this.wheelPairs.length; i++) {
       const pair = this.wheelPairs[i];
       const w = physics.wheels[i];
       if (!w) continue;
 
-      pair.hubGroupLeft.position.set(w.worldX, w.worldY, trackHalf);
-      pair.hubGroupRight.position.set(w.worldX, w.worldY, -trackHalf);
+      pair.hubGroupLeft.position.set(w.worldX, w.worldY, lz + trackHalf);
+      pair.hubGroupRight.position.set(w.worldX, w.worldY, lz - trackHalf);
       pair.spinGroupLeft.rotation.z = w.spinAngle;
       pair.spinGroupRight.rotation.z = w.spinAngle;
 
@@ -1327,7 +1453,9 @@ export class VehicleRig {
         pair.springLeft,
         pair.damperTopLeft,
         pair.damperRodLeft,
-        pair.armLeft
+        pair.armLeft,
+        pair.upperArmLeft,
+        pair.reservoirLeft
       );
       this.updateShockPair(
         pair,
@@ -1337,7 +1465,9 @@ export class VehicleRig {
         pair.springRight,
         pair.damperTopRight,
         pair.damperRodRight,
-        pair.armRight
+        pair.armRight,
+        pair.upperArmRight,
+        pair.reservoirRight
       );
     }
   }
@@ -1351,7 +1481,8 @@ export class VehicleRig {
     brakeInput: number,
     contactShadowVisible = true
   ): void {
-    this.chassisGroup.position.set(cx, cy, 0);
+    const lz = this.laneZ;
+    this.chassisGroup.position.set(cx, cy, lz);
     this.chassisGroup.rotation.set(0, 0, cAngle);
     this.chassisGroup.updateMatrixWorld(true);
 
@@ -1366,21 +1497,21 @@ export class VehicleRig {
       const slope = terrainSlopeAt(cx);
       const gy = terrainHeightAt(cx);
       const clearance = Math.max(0, cy - gy - 0.5);
-      this.contactShadow.position.set(cx, gy + 0.05, 0);
+      this.contactShadow.position.set(cx, gy + 0.05, lz);
       this.contactShadow.rotation.z = Math.atan(slope);
       const shadowOpacity = Math.max(0.05, 0.56 - clearance * 0.11);
-      (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = shadowOpacity;
+      (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = shadowOpacity * this.fadeOpacity;
       const shadowScale = 1 + clearance * 0.12;
       this.contactShadow.scale.set(shadowScale, shadowScale, 1);
 
       if (this.underglowEnabled && !this.isHologram) {
-        const ugFade = Math.max(0.15, 1.0 - clearance * 0.25);
+        const ugFade = Math.max(0.15, 1.0 - clearance * 0.25) * this.fadeOpacity;
         this.underglowQuad.visible = true;
-        this.underglowQuad.position.set(cx, gy + 0.068, 0);
+        this.underglowQuad.position.set(cx, gy + 0.068, lz);
         this.underglowQuad.rotation.z = Math.atan(slope);
         this.underglowQuadMat.opacity = 0.65 * ugFade;
         this.underglowLight.visible = true;
-        this.underglowLight.position.set(cx, Math.max(gy + 0.35, cy - 0.35), 0);
+        this.underglowLight.position.set(cx, Math.max(gy + 0.35, cy - 0.35), lz);
         this.underglowLight.intensity = 4.6 * ugFade;
       }
     }
@@ -1403,8 +1534,8 @@ export class VehicleRig {
       const hubX = mountWX - upX * (wSpec.restLength - comp);
       const hubY = mountWY - upY * (wSpec.restLength - comp);
 
-      pair.hubGroupLeft.position.set(hubX, hubY, trackHalf);
-      pair.hubGroupRight.position.set(hubX, hubY, -trackHalf);
+      pair.hubGroupLeft.position.set(hubX, hubY, lz + trackHalf);
+      pair.hubGroupRight.position.set(hubX, hubY, lz - trackHalf);
       pair.spinGroupLeft.rotation.z = spin;
       pair.spinGroupRight.rotation.z = spin;
 
@@ -1416,7 +1547,9 @@ export class VehicleRig {
         pair.springLeft,
         pair.damperTopLeft,
         pair.damperRodLeft,
-        pair.armLeft
+        pair.armLeft,
+        pair.upperArmLeft,
+        pair.reservoirLeft
       );
       this.updateShockPair(
         pair,
@@ -1426,7 +1559,9 @@ export class VehicleRig {
         pair.springRight,
         pair.damperTopRight,
         pair.damperRodRight,
-        pair.armRight
+        pair.armRight,
+        pair.upperArmRight,
+        pair.reservoirRight
       );
     }
   }
@@ -1439,14 +1574,18 @@ export class VehicleRig {
     spring: THREE.Mesh,
     damperTop: THREE.Mesh,
     damperRod: THREE.Mesh,
-    arm: THREE.Mesh
+    arm: THREE.Mesh,
+    upperArm: THREE.Mesh,
+    reservoir: THREE.Mesh
   ): void {
+    const worldZ = this.laneZ + zOff;
+
     // Upper chassis shock mount in world space
     _vA.set(pair.upperMountLocal.x, pair.upperMountLocal.y, zOff);
     this.chassisGroup.localToWorld(_vA);
 
     // Lower shock mount at wheel hub
-    _vB.set(hubX, hubY + 0.08, zOff);
+    _vB.set(hubX, hubY + 0.08, worldZ);
 
     _vDir.subVectors(_vB, _vA);
     const dist = Math.max(0.2, _vDir.length());
@@ -1464,15 +1603,31 @@ export class VehicleRig {
     damperRod.position.copy(_vB).addScaledVector(_vDir, -0.21);
     damperRod.quaternion.copy(spring.quaternion);
 
-    // Control / trailing arm from chassis pivot to wheel hub
+    // Piggyback remote shock reservoir offset slightly from upper shock tower
+    reservoir.position.copy(_vA).addScaledVector(_vDir, 0.14);
+    reservoir.position.x -= 0.07;
+    reservoir.quaternion.copy(spring.quaternion);
+
+    // Lower control / trailing arm from chassis pivot to wheel hub
     _vA.set(pair.armPivotLocal.x, pair.armPivotLocal.y, zOff * 0.88);
     this.chassisGroup.localToWorld(_vA);
-    _vB.set(hubX, hubY, zOff * 0.96);
+    _vB.set(hubX, hubY, this.laneZ + zOff * 0.96);
     _vDir.subVectors(_vB, _vA);
     const armLen = Math.max(0.2, _vDir.length());
     _vDir.normalize();
     arm.position.copy(_vA).addScaledVector(_vDir, armLen * 0.5);
     arm.quaternion.setFromUnitVectors(_upVec, _vDir);
     arm.scale.set(1, armLen, 1);
+
+    // Upper A-arm link from upper chassis pivot to knuckle top
+    _vA.set(pair.upperArmPivotLocal.x, pair.upperArmPivotLocal.y, zOff * 0.85);
+    this.chassisGroup.localToWorld(_vA);
+    _vB.set(hubX, hubY + 0.18, this.laneZ + zOff * 0.95);
+    _vDir.subVectors(_vB, _vA);
+    const upperLen = Math.max(0.18, _vDir.length());
+    _vDir.normalize();
+    upperArm.position.copy(_vA).addScaledVector(_vDir, upperLen * 0.5);
+    upperArm.quaternion.setFromUnitVectors(_upVec, _vDir);
+    upperArm.scale.set(1, upperLen, 1);
   }
 }

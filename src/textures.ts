@@ -1,12 +1,14 @@
 import * as THREE from 'three';
-import { BiomeId } from './types';
+import { BiomeId, GraphicsPreset } from './types';
 
 export interface BiomeTextures {
   surfaceAlbedo: THREE.CanvasTexture;
   surfaceNormal: THREE.CanvasTexture;
   surfaceRoughness: THREE.CanvasTexture;
+  surfaceAO: THREE.CanvasTexture;
   cliffAlbedo: THREE.CanvasTexture;
   cliffNormal: THREE.CanvasTexture;
+  cliffAO: THREE.CanvasTexture;
   cliffEmissive: THREE.CanvasTexture | null;
 }
 
@@ -79,16 +81,29 @@ function heightBufferToNormalTexture(
   for (let y = 0; y < size; y++) {
     const ym = (y - 1 + size) % size;
     const yp = (y + 1) % size;
+    const rowM = ym * size;
+    const row0 = y * size;
+    const rowP = yp * size;
     for (let x = 0; x < size; x++) {
       const xm = (x - 1 + size) % size;
       const xp = (x + 1) % size;
-      const dx = (heights[y * size + xp] - heights[y * size + xm]) * strength;
-      const dy = (heights[yp * size + x] - heights[ym * size + x]) * strength;
-      const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1);
-      const nx = -dx * invLen;
-      const ny = -dy * invLen;
+      // 3x3 Sobel filter for crisp micro-relief normal vectors
+      const tl = heights[rowM + xm];
+      const tc = heights[rowM + x];
+      const tr = heights[rowM + xp];
+      const ml = heights[row0 + xm];
+      const mr = heights[row0 + xp];
+      const bl = heights[rowP + xm];
+      const bc = heights[rowP + x];
+      const br = heights[rowP + xp];
+
+      const gx = (tr + 2 * mr + br - (tl + 2 * ml + bl)) * (strength * 0.25);
+      const gy = (bl + 2 * bc + br - (tl + 2 * tc + tr)) * (strength * 0.25);
+      const invLen = 1 / Math.sqrt(gx * gx + gy * gy + 1);
+      const nx = -gx * invLen;
+      const ny = -gy * invLen;
       const nz = invLen;
-      const idx = (y * size + x) * 4;
+      const idx = (row0 + x) * 4;
       data[idx] = Math.round((nx * 0.5 + 0.5) * 255);
       data[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
       data[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
@@ -103,6 +118,33 @@ function heightBufferToNormalTexture(
   tex.anisotropy = anisotropy;
   tex.colorSpace = THREE.NoColorSpace;
   return tex;
+}
+
+function heightBufferToAoTexture(
+  heights: Float32Array,
+  size: number,
+  anisotropy: number,
+  strength = 1.6
+): THREE.CanvasTexture {
+  const ao = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    const rowM = ym * size;
+    const row0 = y * size;
+    const rowP = yp * size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const h = heights[row0 + x];
+      const avgNeighbors =
+        (heights[rowM + x] + heights[rowP + x] + heights[row0 + xm] + heights[row0 + xp]) * 0.25;
+      const cavity = Math.max(0, avgNeighbors - h);
+      const val = Math.max(0.28, Math.min(1.0, 0.94 - cavity * strength + h * 0.08));
+      ao[row0 + x] = val;
+    }
+  }
+  return createGrayTexture(ao, size, anisotropy);
 }
 
 function createGrayTexture(
@@ -137,29 +179,42 @@ function createGrayTexture(
 }
 
 export class ProceduralTextureLibrary {
-  private readonly texSize: number;
+  private readonly isSoftwareGl: boolean;
+  private texSize: number;
+  private biomeTexSize: number;
   private readonly anisotropy: number;
-  private readonly biomeCache = new Map<BiomeId, BiomeTextures>();
+  private readonly biomeCache = new Map<string, BiomeTextures>();
   public readonly vehicle: SharedVehicleTextures;
 
-  constructor(renderer: THREE.WebGLRenderer, isSoftwareGl: boolean) {
-    // 1024x1024 on GPU for crisp ultra-HD PBR micro-detail; 512x512 on software WebGL
-    // so startup stays snappy without altering scene geometry or materials.
+  constructor(
+    renderer: THREE.WebGLRenderer,
+    isSoftwareGl: boolean,
+    initialPreset: GraphicsPreset = 'ultra'
+  ) {
+    this.isSoftwareGl = isSoftwareGl;
     this.texSize = isSoftwareGl ? 512 : 1024;
+    this.biomeTexSize = isSoftwareGl ? 512 : initialPreset === 'high' ? 1024 : 2048;
     this.anisotropy = isSoftwareGl ? 1 : renderer.capabilities.getMaxAnisotropy();
     this.vehicle = this.buildVehicleTextures();
   }
 
+  public setPreset(preset: GraphicsPreset): boolean {
+    const nextSize = this.isSoftwareGl ? 512 : preset === 'high' ? 1024 : 2048;
+    if (nextSize === this.biomeTexSize) return false;
+    this.biomeTexSize = nextSize;
+    return true;
+  }
+
   public getBiomeTextures(biomeId: BiomeId): BiomeTextures {
-    const cached = this.biomeCache.get(biomeId);
+    const key = `${biomeId}:${this.biomeTexSize}`;
+    const cached = this.biomeCache.get(key);
     if (cached) return cached;
-    const built = this.buildBiomeTextures(biomeId);
-    this.biomeCache.set(biomeId, built);
+    const built = this.buildBiomeTextures(biomeId, this.biomeTexSize);
+    this.biomeCache.set(key, built);
     return built;
   }
 
-  private buildBiomeTextures(biomeId: BiomeId): BiomeTextures {
-    const S = this.texSize;
+  private buildBiomeTextures(biomeId: BiomeId, S: number): BiomeTextures {
     const surfHeights = new Float32Array(S * S);
     const surfRough = new Float32Array(S * S);
     const surfCanvas = document.createElement('canvas');
@@ -199,6 +254,40 @@ export class ProceduralTextureLibrary {
               ? 151
               : 73;
 
+    // Precompute smooth low-frequency macro & vein fields on a 256x256 grid so 2048px generation is <120ms
+    const MS = 256;
+    const macroField = new Float32Array(MS * MS);
+    const veinField = new Float32Array(MS * MS);
+    const rockGrainField = new Float32Array(MS * MS);
+    const crackField = new Float32Array(MS * MS);
+    for (let my = 0; my < MS; my++) {
+      const mv = my / MS;
+      for (let mx = 0; mx < MS; mx++) {
+        const mu = mx / MS;
+        const mi = my * MS + mx;
+        macroField[mi] = fbmTiled(mu, mv, 6, 4, seed);
+        veinField[mi] = fbmTiled(mu * 1.4, mv * 0.9, 6, 3, seed + 41);
+        rockGrainField[mi] = fbmTiled(mu, mv, 10, 4, seed + 61);
+        crackField[mi] = fbmTiled(mu, mv, 8, 3, seed + 31);
+      }
+    }
+
+    const sampleField = (field: Float32Array, u: number, v: number): number => {
+      const fx = u * MS;
+      const fy = v * MS;
+      const x0 = Math.floor(fx) % MS;
+      const y0 = Math.floor(fy) % MS;
+      const x1 = (x0 + 1) % MS;
+      const y1 = (y0 + 1) % MS;
+      const tx = fx - Math.floor(fx);
+      const ty = fy - Math.floor(fy);
+      const a = field[y0 * MS + x0];
+      const b = field[y0 * MS + x1];
+      const c = field[y1 * MS + x0];
+      const d = field[y1 * MS + x1];
+      return a + (b - a) * tx + (c - a) * ty + (a - b - c + d) * tx * ty;
+    };
+
     for (let y = 0; y < S; y++) {
       const v = y / S;
       // Subtle tire-rut profile across road width (v in 0..1)
@@ -211,7 +300,7 @@ export class ProceduralTextureLibrary {
         const idx = y * S + x;
         const pIdx = idx * 4;
 
-        const macro = fbmTiled(u, v, 6, 4, seed);
+        const macro = sampleField(macroField, u, v);
         const grit = tileNoise(u * 48, v * 48, 48, seed + 5);
         const pebble = Math.pow(tileNoise(u * 20, v * 20, 20, seed + 19), 2.2);
 
@@ -229,7 +318,7 @@ export class ProceduralTextureLibrary {
           sData[pIdx + 2] = Math.min(255, baseB);
           sData[pIdx + 3] = 255;
         } else if (biomeId === 'volcanic') {
-          const crack = Math.abs(fbmTiled(u, v, 8, 3, seed + 31) - 0.5);
+          const crack = Math.abs(sampleField(crackField, u, v) - 0.5);
           const fissure = crack < 0.032 ? (0.032 - crack) / 0.032 : 0;
           const h = macro * 0.5 + pebble * 0.35 + grit * 0.15 - fissure * 0.45 - rut * 0.12;
           surfHeights[idx] = h;
@@ -254,7 +343,7 @@ export class ProceduralTextureLibrary {
         } else if (biomeId === 'monsoon') {
           // Rain-slicked dark peat & moss-lined highland cobblestone trail
           const cobble = Math.sin(u * Math.PI * 16) * Math.sin(v * Math.PI * 12) * 0.12;
-          const wetStreak = fbmTiled(u * 1.2, v * 0.6, 6, 3, seed + 17);
+          const wetStreak = sampleField(macroField, (u * 1.2) % 1, (v * 0.6) % 1);
           const h = macro * 0.48 + pebble * 0.28 + cobble - rut * 0.22;
           surfHeights[idx] = h;
           surfRough[idx] = Math.max(0.12, Math.min(0.68, 0.48 - rut * 0.3 - (1 - wetStreak) * 0.16));
@@ -282,8 +371,8 @@ export class ProceduralTextureLibrary {
 
         // Stratified cliff cross-section
         const strataWave = Math.sin(v * Math.PI * 14 + macro * 4.5) * 0.5 + 0.5;
-        const vein = Math.abs(fbmTiled(u * 1.4, v * 0.9, 6, 3, seed + 41) - 0.5);
-        const rockGrain = fbmTiled(u, v, 10, 4, seed + 61);
+        const vein = Math.abs(sampleField(veinField, u, v) - 0.5);
+        const rockGrain = sampleField(rockGrainField, u, v);
         cliffHeights[idx] = rockGrain * 0.65 + strataWave * 0.25 + grit * 0.1;
 
         if (biomeId === 'alpine') {
@@ -361,10 +450,12 @@ export class ProceduralTextureLibrary {
 
     return {
       surfaceAlbedo,
-      surfaceNormal: heightBufferToNormalTexture(surfHeights, S, 4.5, this.anisotropy),
+      surfaceNormal: heightBufferToNormalTexture(surfHeights, S, 4.8, this.anisotropy),
       surfaceRoughness: createGrayTexture(surfRough, S, this.anisotropy),
+      surfaceAO: heightBufferToAoTexture(surfHeights, S, this.anisotropy, 1.55),
       cliffAlbedo,
-      cliffNormal: heightBufferToNormalTexture(cliffHeights, S, 5.5, this.anisotropy),
+      cliffNormal: heightBufferToNormalTexture(cliffHeights, S, 5.8, this.anisotropy),
+      cliffAO: heightBufferToAoTexture(cliffHeights, S, this.anisotropy, 1.85),
       cliffEmissive,
     };
   }
@@ -479,8 +570,10 @@ export class ProceduralTextureLibrary {
       bt.surfaceAlbedo.dispose();
       bt.surfaceNormal.dispose();
       bt.surfaceRoughness.dispose();
+      bt.surfaceAO.dispose();
       bt.cliffAlbedo.dispose();
       bt.cliffNormal.dispose();
+      bt.cliffAO.dispose();
       bt.cliffEmissive?.dispose();
     }
     this.biomeCache.clear();

@@ -36,6 +36,9 @@ export class ParticleSystem {
 
   private dustCursor = 0;
   private glowCursor = 0;
+  private activeCamX = 0;
+  private activeDustCount = 0;
+  private activeGlowCount = 0;
 
   private dustColor = new THREE.Color(BIOMES.alpine.dustColor);
   private ambientColor = new THREE.Color(BIOMES.alpine.ambientParticleColor);
@@ -133,10 +136,24 @@ export class ParticleSystem {
     (this.ambientMesh.material as THREE.MeshBasicMaterial).color.copy(this.ambientColor);
   }
 
-  public spawnDust(x: number, y: number, z: number, vx: number, vy: number, intensity: number): void {
+  public spawnDust(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    intensity: number,
+    isPlayer = true
+  ): void {
+    if (!isPlayer) {
+      if (Math.abs(x - this.activeCamX) > 42 || this.activeDustCount >= MAX_DUST * 0.5) {
+        return;
+      }
+    }
     const slot = this.dustPool[this.dustCursor];
     this.dustCursor = (this.dustCursor + 1) % MAX_DUST;
 
+    if (!slot.active) this.activeDustCount++;
     slot.active = true;
     slot.x = x + (Math.random() - 0.5) * 0.25;
     slot.y = y + Math.random() * 0.14;
@@ -157,12 +174,19 @@ export class ParticleSystem {
     vx: number,
     vy: number,
     isSpark: boolean,
-    nitroBoost = false
+    nitroBoost = false,
+    isPlayer = true
   ): void {
+    if (!isPlayer) {
+      if (Math.abs(x - this.activeCamX) > 42 || this.activeGlowCount >= MAX_GLOW * 0.5) {
+        return;
+      }
+    }
     const slot = this.glowPool[this.glowCursor];
     const idx = this.glowCursor;
     this.glowCursor = (this.glowCursor + 1) % MAX_GLOW;
 
+    if (!slot.active) this.activeGlowCount++;
     slot.active = true;
     slot.x = x;
     slot.y = y;
@@ -196,6 +220,7 @@ export class ParticleSystem {
       const idx = this.glowCursor;
       this.glowCursor = (this.glowCursor + 1) % MAX_GLOW;
 
+      if (!slot.active) this.activeGlowCount++;
       slot.active = true;
       slot.x = x + (Math.random() - 0.5) * 0.6;
       slot.y = y + 0.1 + Math.random() * 0.25;
@@ -221,6 +246,7 @@ export class ParticleSystem {
       const idx = this.glowCursor;
       this.glowCursor = (this.glowCursor + 1) % MAX_GLOW;
 
+      if (!slot.active) this.activeGlowCount++;
       slot.active = true;
       slot.x = x + Math.cos(ang) * 1.4;
       slot.y = y + 0.45 + Math.random() * 0.4;
@@ -239,6 +265,8 @@ export class ParticleSystem {
   }
 
   public update(dt: number, cameraX: number, cameraY: number): void {
+    this.activeCamX = cameraX;
+    let dustActive = 0;
     // 1. Dust / mud plumes
     for (let i = 0; i < MAX_DUST; i++) {
       const s = this.dustPool[i];
@@ -254,6 +282,7 @@ export class ParticleSystem {
         s.active = false;
         continue;
       }
+      dustActive++;
       const t = s.age / s.life;
       s.vy -= 4.2 * dt;
       s.x += s.vx * dt;
@@ -266,9 +295,11 @@ export class ParticleSystem {
       _dummy.updateMatrix();
       this.dustMesh.setMatrixAt(i, _dummy.matrix);
     }
+    this.activeDustCount = dustActive;
     this.dustMesh.instanceMatrix.needsUpdate = true;
 
     // 2. Exhaust flames & sparks
+    let glowActive = 0;
     for (let i = 0; i < MAX_GLOW; i++) {
       const s = this.glowPool[i];
       if (!s.active) {
@@ -283,6 +314,7 @@ export class ParticleSystem {
         s.active = false;
         continue;
       }
+      glowActive++;
       const t = s.age / s.life;
       s.x += s.vx * dt;
       s.y += s.vy * dt;
@@ -294,6 +326,7 @@ export class ParticleSystem {
       _dummy.updateMatrix();
       this.glowMesh.setMatrixAt(i, _dummy.matrix);
     }
+    this.activeGlowCount = glowActive;
     this.glowMesh.instanceMatrix.needsUpdate = true;
 
     // 3. Ambient Biome Particles (snow, volcanic embers, dust-motes, rain, sunlit pollen)

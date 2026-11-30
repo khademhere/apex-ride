@@ -551,7 +551,7 @@ export class GhostController {
 
     if (!this.ghostRig || this.ghostRigVehicle !== this.activeRecord.vehicleId) {
       this.disposeGhostRig();
-      this.ghostRig = new VehicleRig(this.textures, this.activeRecord.vehicleId);
+      this.ghostRig = new VehicleRig(this.textures, this.activeRecord.vehicleId, { isGhost: true });
       this.ghostRig.applyHologramMaterial(this.holoMat);
       this.ghostRigVehicle = this.activeRecord.vehicleId;
       this.root.add(this.ghostRig.root);

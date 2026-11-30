@@ -56,7 +56,7 @@ export class TireTrackSystem {
   private activeLimit = MAX_TRACK_STAMPS;
   private cursor = 0;
   private activeCount = 0;
-  private lastStampX: number[] = [];
+  private lastStampXBySlot = new Map<number, number>();
   private biomeId: BiomeId = 'alpine';
 
   constructor(renderer: THREE.WebGLRenderer, isSoftwareGl: boolean, initialBiome: BiomeId) {
@@ -334,7 +334,7 @@ export class TireTrackSystem {
   public reset(): void {
     this.cursor = 0;
     this.activeCount = 0;
-    this.lastStampX.length = 0;
+    this.lastStampXBySlot.clear();
     _col.setRGB(1, 1, 1);
     for (let i = 0; i < MAX_TRACK_STAMPS; i++) {
       _dummy.position.set(0, -9999, 0);
@@ -348,7 +348,7 @@ export class TireTrackSystem {
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
   }
 
-  public update(physics: VehiclePhysics): void {
+  public update(physics: VehiclePhysics, carSlot = 0, laneZ = 0): void {
     const trackHalf = physics.spec.chassisWidth * 0.48;
     const style = this.getStyle(this.biomeId);
     let dirty = false;
@@ -357,11 +357,12 @@ export class TireTrackSystem {
       const w = physics.wheels[i];
       if (!w.grounded) continue;
 
-      const prevX = this.lastStampX[i];
+      const slotKey = carSlot * 4 + i;
+      const prevX = this.lastStampXBySlot.get(slotKey);
       if (prevX !== undefined && Math.abs(w.worldX - prevX) < STAMP_MIN_DIST) {
         continue;
       }
-      this.lastStampX[i] = w.worldX;
+      this.lastStampXBySlot.set(slotKey, w.worldX);
 
       const slope = terrainSlopeAt(w.worldX);
       const slipT = Math.max(0, Math.min(1, w.slipRatio));
@@ -375,7 +376,7 @@ export class TireTrackSystem {
       }
 
       for (const side of [-1, 1]) {
-        const zLane = side * trackHalf;
+        const zLane = laneZ + side * trackHalf;
         const roadY = roadSurfaceY(w.worldX, zLane);
         const place = computeTrackStampPlacement(w.worldX, zLane, roadY, slope);
 

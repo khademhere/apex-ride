@@ -1,4 +1,5 @@
 import {
+  BridgeLoadPoint,
   CollectibleItem,
   ControlInput,
   GameOverReason,
@@ -12,11 +13,14 @@ import { DEFAULT_UPGRADE_MULTIPLIERS } from './garage';
 import { terrainHeightAt, terrainSlopeAt } from './terrain';
 import { PROP_CHUNK_WIDTH, evaluateBridgeDeckAt, getBridgeSpanForChunk } from './props';
 
-function surfaceHeightAndSlope(x: number): { y: number; slope: number } {
+function surfaceHeightAndSlope(
+  x: number,
+  bridgeLoads?: readonly BridgeLoadPoint[]
+): { y: number; slope: number } {
   const cIdx = Math.floor(x / PROP_CHUNK_WIDTH);
   const span = getBridgeSpanForChunk(cIdx);
   if (span && x >= span.startX && x <= span.endX) {
-    const d = evaluateBridgeDeckAt(span, x);
+    const d = evaluateBridgeDeckAt(span, x, bridgeLoads);
     return { y: d.deckY, slope: d.slope };
   }
   return { y: terrainHeightAt(x), slope: terrainSlopeAt(x) };
@@ -92,6 +96,10 @@ export class VehiclePhysics {
   public turboHeat = 0;
   public turboBoostLevel = 0;
 
+  // Aerodynamic slipstream state (driven by RivalManager)
+  public slipstreamActive = false;
+  public slipstreamCharge = 0;
+
   private airAccumAngle = 0;
   private roofUpsideDownTimer = 0;
   private outOfFuelStoppedTimer = 0;
@@ -103,6 +111,11 @@ export class VehiclePhysics {
     this.spec = VEHICLES[vehicleId];
     this.upgrades = { ...upgrades };
     this.reset(vehicleId);
+  }
+
+  public setSlipstreamState(active: boolean, charge: number): void {
+    this.slipstreamActive = active;
+    this.slipstreamCharge = Math.max(0, Math.min(1, charge));
   }
 
   public getEffectiveFuelCapacity(): number {
@@ -201,6 +214,8 @@ export class VehiclePhysics {
     this.lastTorquePct = 0;
     this.turboHeat = 0;
     this.turboBoostLevel = 0;
+    this.slipstreamActive = false;
+    this.slipstreamCharge = 0;
   }
 
   public switchVehicleKeepRun(vehicleId: VehicleId, upgrades: UpgradeMultipliers = this.upgrades): void {
@@ -245,7 +260,8 @@ export class VehiclePhysics {
   public step(
     input: ControlInput,
     collectibles: CollectibleItem[],
-    dt: number = FIXED_DT
+    dt: number = FIXED_DT,
+    bridgeLoads?: readonly BridgeLoadPoint[]
   ): PhysicsStepEvents {
     const events: PhysicsStepEvents = {
       collectedCoins: 0,
@@ -309,11 +325,20 @@ export class VehiclePhysics {
       );
     }
 
-    // Aerodynamic drag
+    // Passive Nitro trickle while drafting inside rival slipstream
+    if (this.slipstreamActive && this.slipstreamCharge > 0.02 && !wantsNitro) {
+      this.nitro = Math.min(
+        this.nitroCapacity,
+        this.nitro + 10.0 * this.slipstreamCharge * dt
+      );
+    }
+
+    // Aerodynamic drag (-28% scaled by slipstreamCharge)
     const speedSq = this.vx * this.vx + this.vy * this.vy;
     const speed = Math.sqrt(speedSq);
     if (speed > 0.01) {
-      const drag = 0.014 * speedSq;
+      const dragReduction = this.slipstreamCharge > 0 ? 0.28 * this.slipstreamCharge : 0;
+      const drag = 0.014 * (1 - dragReduction) * speedSq;
       fx -= (this.vx / speed) * drag;
       fy -= (this.vy / speed) * drag;
     }
@@ -336,7 +361,7 @@ export class VehiclePhysics {
       const fullHubX = mountWX - upX * w.spec.restLength;
       const fullHubY = mountWY - upY * w.spec.restLength;
 
-      const surf = surfaceHeightAndSlope(fullHubX);
+      const surf = surfaceHeightAndSlope(fullHubX, bridgeLoads);
       const groundY = surf.y;
       const slope = surf.slope;
       const invNorm = 1 / Math.sqrt(slope * slope + 1);
@@ -724,3 +749,141 @@ export class VehiclePhysics {
     return events;
   }
 }
+
+export interface SoftContactResult {
+  collided: boolean;
+  impulse: number;
+  contactX: number;
+  contactY: number;
+}
+
+/**
+ * 120 Hz 2D OBB/capsule soft-contact solver for Same-Lane pack racing.
+ * Enforces restitution = 0.25, per-car impulse cap <= 6.5 m/s, and 0.18s cooldown per pair.
+ */
+export function solveSoftContactPair(
+  carA: VehiclePhysics,
+  carB: VehiclePhysics,
+  idxA: number,
+  idxB: number,
+  cooldownMap: Map<string, number>,
+  dt: number
+): SoftContactResult {
+  const pairKey = idxA < idxB ? `${idxA}:${idxB}` : `${idxB}:${idxA}`;
+  const prevCooldown = cooldownMap.get(pairKey) ?? 0;
+  if (prevCooldown > 0) {
+    cooldownMap.set(pairKey, Math.max(0, prevCooldown - dt));
+  }
+
+  if (carA.wrecked || carB.wrecked) {
+    return { collided: false, impulse: 0, contactX: 0, contactY: 0 };
+  }
+
+  const dx = carB.x - carA.x;
+  const dy = carB.y - carA.y;
+  // Quick broadphase circle reject
+  const maxReach = (carA.spec.chassisLength + carB.spec.chassisLength) * 0.52;
+  if (dx * dx + dy * dy > maxReach * maxReach) {
+    return { collided: false, impulse: 0, contactX: 0, contactY: 0 };
+  }
+
+  const cosA = Math.cos(carA.angle);
+  const sinA = Math.sin(carA.angle);
+  const cosB = Math.cos(carB.angle);
+  const sinB = Math.sin(carB.angle);
+
+  const hLA = carA.spec.chassisLength * 0.46;
+  const hHA = carA.spec.chassisHeight * 0.48 + 0.12;
+  const hLB = carB.spec.chassisLength * 0.46;
+  const hHB = carB.spec.chassisHeight * 0.48 + 0.12;
+
+  // 4 SAT candidate normals (2 from carA, 2 from carB)
+  const axesX = [cosA, -sinA, cosB, -sinB];
+  const axesY = [sinA, cosA, sinB, cosB];
+
+  let minPen = Infinity;
+  let bestNx = 1;
+  let bestNy = 0;
+
+  for (let i = 0; i < 4; i++) {
+    const ax = axesX[i];
+    const ay = axesY[i];
+    const projA =
+      Math.abs(ax * cosA + ay * sinA) * hLA +
+      Math.abs(ax * -sinA + ay * cosA) * hHA;
+    const projB =
+      Math.abs(ax * cosB + ay * sinB) * hLB +
+      Math.abs(ax * -sinB + ay * cosB) * hHB;
+    const dist = Math.abs(dx * ax + dy * ay);
+    const pen = projA + projB - dist;
+    if (pen <= 0) {
+      return { collided: false, impulse: 0, contactX: 0, contactY: 0 };
+    }
+    if (pen < minPen) {
+      minPen = pen;
+      const sign = dx * ax + dy * ay >= 0 ? 1 : -1;
+      bestNx = ax * sign;
+      bestNy = ay * sign;
+    }
+  }
+
+  // Separate along minimum translation vector
+  const invMassA = 1 / Math.max(0.25, carA.spec.mass);
+  const invMassB = 1 / Math.max(0.25, carB.spec.mass);
+  const invSum = invMassA + invMassB;
+
+  const sep = Math.min(0.65, minPen * 0.85);
+  carA.x -= bestNx * sep * (invMassA / invSum);
+  carA.y -= bestNy * sep * (invMassA / invSum);
+  carB.x += bestNx * sep * (invMassB / invSum);
+  carB.y += bestNy * sep * (invMassB / invSum);
+
+  // Relative velocity along normal from A -> B
+  const rvx = carB.vx - carA.vx;
+  const rvy = carB.vy - carA.vy;
+  const velAlongNormal = rvx * bestNx + rvy * bestNy;
+
+  if (velAlongNormal >= 0) {
+    return {
+      collided: false,
+      impulse: 0,
+      contactX: (carA.x + carB.x) * 0.5,
+      contactY: (carA.y + carB.y) * 0.5,
+    };
+  }
+
+  const restitution = 0.25;
+  const rawJ = (-(1 + restitution) * velAlongNormal) / invSum;
+  // Cap per-car velocity delta <= 6.5 m/s
+  const maxJ = 6.5 / Math.max(invMassA, invMassB);
+  const j = Math.max(0, Math.min(maxJ, rawJ));
+
+  carA.vx -= j * invMassA * bestNx;
+  carA.vy -= j * invMassA * bestNy;
+  carB.vx += j * invMassB * bestNx;
+  carB.vy += j * invMassB * bestNy;
+
+  // Mild pitch disturbance on bumper tap
+  carA.angularVel -= bestNx * j * 0.08;
+  carB.angularVel += bestNx * j * 0.08;
+
+  const currentCd = cooldownMap.get(pairKey) ?? 0;
+  const peakDeltaV = j * Math.max(invMassA, invMassB);
+  if (currentCd <= 0 && peakDeltaV > 0.35) {
+    cooldownMap.set(pairKey, 0.18);
+    return {
+      collided: true,
+      impulse: Math.min(6.5, peakDeltaV),
+      contactX: (carA.x + carB.x) * 0.5,
+      contactY: (carA.y + carB.y) * 0.5,
+    };
+  }
+
+  return {
+    collided: false,
+    impulse: 0,
+    contactX: (carA.x + carB.x) * 0.5,
+    contactY: (carA.y + carB.y) * 0.5,
+  };
+}
+

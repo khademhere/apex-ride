@@ -346,12 +346,24 @@ export class ProceduralAudioEngine {
     }
   }
 
+  private slipstreamCharge = 0;
+
+  public setSlipstreamLevel(charge: number): void {
+    this.slipstreamCharge = Math.max(0, Math.min(1, charge));
+  }
+
   public updateAmbientSpeed(speedMs: number): void {
     if (!this.initialized || !this.ctx || !this.windGain || !this.windFilter) return;
     const now = this.ctx.currentTime;
     const norm = Math.max(0, Math.min(1, speedMs / 34));
-    this.windFilter.frequency.setTargetAtTime(280 + norm * 1450, now, 0.08);
-    this.windGain.gain.setTargetAtTime(this.suspendedForPause ? 0.005 : 0.012 + norm * 0.095, now, 0.08);
+    const draftBoost = this.slipstreamCharge;
+    this.windFilter.frequency.setTargetAtTime(280 + norm * 1450 + draftBoost * 920, now, 0.06);
+    this.windFilter.Q.setTargetAtTime(0.85 + draftBoost * 2.2, now, 0.06);
+    this.windGain.gain.setTargetAtTime(
+      this.suspendedForPause ? 0.005 : 0.012 + norm * 0.095 + draftBoost * 0.075,
+      now,
+      0.06
+    );
   }
 
   public updateContinuous(
@@ -582,6 +594,43 @@ export class ProceduralAudioEngine {
       g.connect(this.sfxGain);
       osc.start(t0);
       osc.stop(t0 + 0.44);
+    });
+  }
+
+  public playSoftBump(impulse: number): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const s = Math.max(0.2, Math.min(1, impulse / 6.5));
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(165 + s * 60, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.11);
+    g.gain.setValueAtTime(0.24 * s, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  public playPositionOvertake(isFirst: boolean): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const notes = isFirst ? [659.25, 880.0, 1046.5] : [587.33, 783.99];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      const t0 = now + idx * 0.04;
+      osc.frequency.setValueAtTime(freq, t0);
+      g.gain.setValueAtTime(0.14, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.22);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.23);
     });
   }
 
