@@ -83,6 +83,50 @@ export class VehicleRig {
     this.buildVehicle(vehicleId);
   }
 
+  public applyHologramMaterial(holoMat: THREE.Material): void {
+    this.headlightSpot.visible = false;
+    this.headlightSpot.intensity = 0;
+    this.contactShadow.visible = false;
+    for (const beam of this.beamMeshes) {
+      beam.visible = false;
+    }
+
+    const disposed = new Set<THREE.Material>();
+    const swapGroup = (grp: THREE.Group) => {
+      grp.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          if (!this.beamMeshes.includes(m)) {
+            m.castShadow = false;
+            m.receiveShadow = false;
+            const prev = m.material;
+            if (Array.isArray(prev)) {
+              for (const p of prev) {
+                if (p && p !== holoMat && !disposed.has(p)) {
+                  disposed.add(p);
+                  p.dispose();
+                }
+              }
+            } else if (prev && prev !== holoMat && !disposed.has(prev)) {
+              disposed.add(prev);
+              prev.dispose();
+            }
+            m.material = holoMat;
+          }
+        }
+      });
+    };
+
+    swapGroup(this.chassisGroup);
+    swapGroup(this.suspensionGroup);
+  }
+
+  public dispose(): void {
+    this.clearChassis();
+    this.contactShadow.geometry.dispose();
+    (this.contactShadow.material as THREE.Material).dispose();
+  }
+
   public setNightBeamStrength(nightStrength: boolean | number): void {
     const s =
       typeof nightStrength === 'boolean'
@@ -815,6 +859,84 @@ export class VehicleRig {
         pair,
         w.worldX,
         w.worldY,
+        -trackHalf * 0.84,
+        pair.springRight,
+        pair.damperTopRight,
+        pair.damperRodRight,
+        pair.armRight
+      );
+    }
+  }
+
+  public syncPose(
+    cx: number,
+    cy: number,
+    cAngle: number,
+    wheelOffsets: readonly number[],
+    wheelSpins: readonly number[],
+    brakeInput: number,
+    contactShadowVisible = true
+  ): void {
+    this.chassisGroup.position.set(cx, cy, 0);
+    this.chassisGroup.rotation.set(0, 0, cAngle);
+    this.chassisGroup.updateMatrixWorld(true);
+
+    if (this.taillightMat) {
+      this.taillightMat.emissiveIntensity = brakeInput > 0.1 ? 3.8 : 0.75;
+    }
+    if (this.brakeRotorGlowMat) {
+      this.brakeRotorGlowMat.emissiveIntensity = Math.min(2.2, brakeInput * 1.8);
+    }
+
+    if (contactShadowVisible && this.contactShadow.visible) {
+      const slope = terrainSlopeAt(cx);
+      const gy = terrainHeightAt(cx);
+      const clearance = Math.max(0, cy - gy - 0.5);
+      this.contactShadow.position.set(cx, gy + 0.05, 0);
+      this.contactShadow.rotation.z = Math.atan(slope);
+      const shadowOpacity = Math.max(0.05, 0.56 - clearance * 0.11);
+      (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = shadowOpacity;
+      const shadowScale = 1 + clearance * 0.12;
+      this.contactShadow.scale.set(shadowScale, shadowScale, 1);
+    }
+
+    const cosA = Math.cos(cAngle);
+    const sinA = Math.sin(cAngle);
+    const upX = -sinA;
+    const upY = cosA;
+    const trackHalf = this.spec.chassisWidth * 0.48;
+
+    for (let i = 0; i < this.wheelPairs.length; i++) {
+      const pair = this.wheelPairs[i];
+      const wSpec = this.spec.wheels[i];
+      if (!wSpec) continue;
+
+      const comp = wheelOffsets[i] ?? 0;
+      const spin = wheelSpins[i] ?? wheelSpins[0] ?? 0;
+      const mountWX = cx + wSpec.localX * cosA - wSpec.localY * sinA;
+      const mountWY = cy + wSpec.localX * sinA + wSpec.localY * cosA;
+      const hubX = mountWX - upX * (wSpec.restLength - comp);
+      const hubY = mountWY - upY * (wSpec.restLength - comp);
+
+      pair.hubGroupLeft.position.set(hubX, hubY, trackHalf);
+      pair.hubGroupRight.position.set(hubX, hubY, -trackHalf);
+      pair.spinGroupLeft.rotation.z = spin;
+      pair.spinGroupRight.rotation.z = spin;
+
+      this.updateShockPair(
+        pair,
+        hubX,
+        hubY,
+        trackHalf * 0.84,
+        pair.springLeft,
+        pair.damperTopLeft,
+        pair.damperRodLeft,
+        pair.armLeft
+      );
+      this.updateShockPair(
+        pair,
+        hubX,
+        hubY,
         -trackHalf * 0.84,
         pair.springRight,
         pair.damperTopRight,

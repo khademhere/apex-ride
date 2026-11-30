@@ -31,6 +31,9 @@ export interface HudCallbacks {
   onToggleWeather: () => void;
   onTogglePhotoMode: () => void;
   onToggleGarage: (force?: boolean) => void;
+  onToggleGhost: () => void;
+  onToggleTelemetry: () => void;
+  onEnterReplay: (fromGameOver: boolean) => void;
   onToggleMute: () => void;
   onSelectVehicle: (id: VehicleId) => void;
   onSelectBiome: (id: BiomeId) => void;
@@ -59,6 +62,7 @@ export class GameHud {
   private distEl!: HTMLElement;
   private bestEl!: HTMLElement;
   private coinsEl!: HTMLElement;
+  private ghostDeltaEl!: HTMLElement;
   private comboEl!: HTMLElement;
   private autoplayBtn!: HTMLButtonElement;
   private aiBadgeEl!: HTMLElement;
@@ -66,6 +70,8 @@ export class GameHud {
   private directorTagEl!: HTMLElement;
   private weatherBtn!: HTMLButtonElement;
   private garageBtn!: HTMLButtonElement;
+  private telemetryBtn!: HTMLButtonElement;
+  private replayBtn!: HTMLButtonElement;
   private photoBtn!: HTMLButtonElement;
   private muteBtn!: HTMLButtonElement;
   private perfEl!: HTMLElement;
@@ -90,6 +96,7 @@ export class GameHud {
 
   private autoRestartToggleBtn!: HTMLButtonElement;
   private slowMoToggleBtn!: HTMLButtonElement;
+  private ghostToggleBtn!: HTMLButtonElement;
   private todStatusEl!: HTMLElement;
   private vehicleBtns = new Map<VehicleId, HTMLButtonElement>();
   private biomeBtns = new Map<BiomeId, HTMLButtonElement>();
@@ -157,7 +164,7 @@ export class GameHud {
 
         <div class="flex justify-center pb-1">
           <p class="text-[11px] sm:text-xs font-medium tracking-wider uppercase text-slate-200/85 text-stroke">
-            D / W / &rarr; Gas &nbsp;&middot;&nbsp; S / &larr; Brake &nbsp;&middot;&nbsp; Shift / Space Nitro &nbsp;&middot;&nbsp; Q / E Lean &nbsp;&middot;&nbsp; A Autoplay &nbsp;&middot;&nbsp; C Camera &nbsp;&middot;&nbsp; G Garage &nbsp;&middot;&nbsp; P Photo
+            D / W / &rarr; Gas &nbsp;&middot;&nbsp; S / &larr; Brake &nbsp;&middot;&nbsp; Shift / Space Nitro &nbsp;&middot;&nbsp; Q / E Lean &nbsp;&middot;&nbsp; A Autoplay &nbsp;&middot;&nbsp; C Camera &nbsp;&middot;&nbsp; G Garage &nbsp;&middot;&nbsp; T Telemetry &nbsp;&middot;&nbsp; V Replay &nbsp;&middot;&nbsp; P Photo
           </p>
         </div>
       </section>
@@ -188,7 +195,10 @@ export class GameHud {
                 <div data-el="coins" class="text-base sm:text-lg font-extrabold tabular-nums text-amber-300 leading-none">0</div>
               </div>
             </div>
-            <div data-el="combo" class="hidden self-start hud-glass rounded-lg px-3 py-1.5 text-xs font-extrabold tracking-widest uppercase text-amber-300 border-amber-400/40"></div>
+            <div class="flex items-center gap-2">
+              <div data-el="ghost-delta" class="hidden self-start hud-glass rounded-lg px-2.5 py-1 text-[11px] font-extrabold tracking-wider uppercase tabular-nums"></div>
+              <div data-el="combo" class="hidden self-start hud-glass rounded-lg px-3 py-1.5 text-xs font-extrabold tracking-widest uppercase text-amber-300 border-amber-400/40"></div>
+            </div>
           </div>
 
           <!-- TOP RIGHT CONTROLS -->
@@ -210,6 +220,21 @@ export class GameHud {
 
               <button data-action="garage" type="button" aria-label="Open Garage Upgrades" class="cursor-pointer hud-glass rounded-lg px-3 py-2 text-xs font-extrabold tracking-wider uppercase text-amber-300 hover:text-amber-200 hover:border-amber-400/50 transition whitespace-nowrap" title="Garage & Upgrades [G]">
                 Garage [G]
+              </button>
+
+              <button data-action="telemetry" type="button" aria-label="Toggle Pro Telemetry" class="cursor-pointer hud-glass rounded-lg p-2 text-slate-200 hover:text-cyan-300 hover:border-cyan-400/40 transition" title="Pro Telemetry HUD [T]">
+                <svg viewBox="0 0 24 24" class="w-4 h-4 fill-none stroke-current" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 14l4-4"/>
+                  <path d="M3.34 19a10 10 0 1 1 17.32 0"/>
+                </svg>
+              </button>
+
+              <button data-action="replay" type="button" aria-label="Watch Instant Replay" class="cursor-pointer hud-glass rounded-lg p-2 text-slate-200 hover:text-cyan-300 hover:border-cyan-400/40 transition" title="Instant 10s Replay [V]">
+                <svg viewBox="0 0 24 24" class="w-4 h-4 fill-none stroke-current" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+                  <path d="M3 3v5h5"/>
+                  <polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"/>
+                </svg>
               </button>
 
               <button data-action="photo" type="button" aria-label="Toggle Photo Mode" class="cursor-pointer hud-glass rounded-lg p-2 text-slate-200 hover:text-amber-300 hover:border-amber-400/40 transition" title="360° Photo Mode [P]">
@@ -287,6 +312,12 @@ export class GameHud {
               </div>
 
               <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold text-slate-200">Ghost Car</span>
+                  <button data-action="ghost-toggle" type="button" class="cursor-pointer px-3 py-1 rounded-md text-[11px] font-extrabold tracking-wider uppercase bg-cyan-500 text-slate-950 border border-white/15">
+                    ON
+                  </button>
+                </div>
                 <div class="flex items-center justify-between">
                   <span class="text-xs font-semibold text-slate-200">Big-Air Slow-Mo</span>
                   <button data-action="slowmo" type="button" class="cursor-pointer px-3 py-1 rounded-md text-[11px] font-extrabold tracking-wider uppercase bg-cyan-500 text-slate-950 border border-white/15">
@@ -509,9 +540,12 @@ export class GameHud {
             Autoplay restarting run&hellip;
           </div>
 
-          <div class="mt-6 flex items-center gap-3">
-            <button data-restart="true" data-action="go-restart" type="button" class="cursor-pointer flex-1 py-3.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold uppercase tracking-wider text-sm transition">
+          <div class="mt-6 flex flex-wrap items-center gap-2.5">
+            <button data-restart="true" data-action="go-restart" type="button" class="cursor-pointer flex-1 min-w-[140px] py-3.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold uppercase tracking-wider text-sm transition">
               Instant Restart [R]
+            </button>
+            <button data-action="go-replay" type="button" class="cursor-pointer px-4 py-3.5 rounded-lg border border-cyan-400/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 font-extrabold uppercase tracking-wider text-xs transition whitespace-nowrap">
+              Watch Replay [V]
             </button>
             <button data-action="go-title" type="button" class="cursor-pointer px-4 py-3.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 font-bold uppercase tracking-wider text-xs transition">
               Title
@@ -534,6 +568,7 @@ export class GameHud {
     this.distEl = overlay.querySelector('[data-el="dist"]')!;
     this.bestEl = overlay.querySelector('[data-el="best"]')!;
     this.coinsEl = overlay.querySelector('[data-el="coins"]')!;
+    this.ghostDeltaEl = overlay.querySelector('[data-el="ghost-delta"]')!;
     this.comboEl = overlay.querySelector('[data-el="combo"]')!;
     this.autoplayBtn = overlay.querySelector('[data-action="autoplay"]')!;
     this.aiBadgeEl = overlay.querySelector('[data-el="ai-badge"]')!;
@@ -541,6 +576,8 @@ export class GameHud {
     this.directorTagEl = overlay.querySelector('[data-el="director-tag"]')!;
     this.weatherBtn = overlay.querySelector('[data-action="weather"]')!;
     this.garageBtn = overlay.querySelector('[data-action="garage"]')!;
+    this.telemetryBtn = overlay.querySelector('[data-action="telemetry"]')!;
+    this.replayBtn = overlay.querySelector('[data-action="replay"]')!;
     this.photoBtn = overlay.querySelector('[data-action="photo"]')!;
     this.muteBtn = overlay.querySelector('[data-action="mute"]')!;
     this.perfEl = overlay.querySelector('[data-el="perf"]')!;
@@ -564,6 +601,7 @@ export class GameHud {
     this.goAutoRestartNote = overlay.querySelector('[data-el="go-autorestart-note"]')!;
     this.autoRestartToggleBtn = overlay.querySelector('[data-action="auto-restart"]')!;
     this.slowMoToggleBtn = overlay.querySelector('[data-action="slowmo"]')!;
+    this.ghostToggleBtn = overlay.querySelector('[data-action="ghost-toggle"]')!;
     this.todStatusEl = overlay.querySelector('[data-el="tod-status"]')!;
 
     // Garage refs
@@ -740,6 +778,14 @@ export class GameHud {
       (e.currentTarget as HTMLButtonElement).blur();
       this.cb.onToggleGarage();
     });
+    this.telemetryBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onToggleTelemetry();
+    });
+    this.replayBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onEnterReplay(false);
+    });
     this.photoBtn.addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.cb.onTogglePhotoMode();
@@ -787,6 +833,11 @@ export class GameHud {
       this.disarmResetConfirm();
     });
 
+    this.ghostToggleBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onToggleGhost();
+    });
+
     this.slowMoToggleBtn.addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.cb.onToggleSlowMo();
@@ -801,6 +852,7 @@ export class GameHud {
     overlay.querySelector('[data-action="restart"]')!.addEventListener('click', () => this.cb.onRestart());
     overlay.querySelector('[data-action="title"]')!.addEventListener('click', () => this.cb.onReturnTitle());
     overlay.querySelector('[data-action="go-restart"]')!.addEventListener('click', () => this.cb.onRestart());
+    overlay.querySelector('[data-action="go-replay"]')!.addEventListener('click', () => this.cb.onEnterReplay(true));
     overlay.querySelector('[data-action="go-title"]')!.addEventListener('click', () => this.cb.onReturnTitle());
 
     // Interactive touch / pointer pedals
@@ -889,7 +941,8 @@ export class GameHud {
     if (
       this.lastPhase !== t.phase ||
       this.lastPhotoMode !== t.photoMode ||
-      this.lastGarageOpen !== t.garageOpen
+      this.lastGarageOpen !== t.garageOpen ||
+      document.body.dataset.replayActive !== String(t.replayActive)
     ) {
       this.lastPhase = t.phase;
       this.lastPhotoMode = t.photoMode;
@@ -899,22 +952,25 @@ export class GameHud {
       this.lastGarageOpen = t.garageOpen;
       document.body.dataset.state = t.phase;
       document.body.dataset.garageOpen = String(t.garageOpen);
+      document.body.dataset.replayActive = String(t.replayActive);
 
-      this.titleOverlay.classList.toggle('hidden', t.phase !== 'title' || t.photoMode);
-      this.titleOverlay.classList.toggle('flex', t.phase === 'title' && !t.photoMode);
+      const blockMainOverlays = t.photoMode || t.replayActive;
 
-      const showPlayHud = t.phase === 'playing' && !t.photoMode;
+      this.titleOverlay.classList.toggle('hidden', t.phase !== 'title' || blockMainOverlays);
+      this.titleOverlay.classList.toggle('flex', t.phase === 'title' && !blockMainOverlays);
+
+      const showPlayHud = t.phase === 'playing' && !blockMainOverlays;
       this.playOverlay.classList.toggle('hidden', !showPlayHud);
       this.playOverlay.classList.toggle('flex', showPlayHud);
 
-      this.garageModal.classList.toggle('hidden', !t.garageOpen || t.phase !== 'playing' || t.photoMode);
-      this.garageModal.classList.toggle('flex', t.garageOpen && t.phase === 'playing' && !t.photoMode);
+      this.garageModal.classList.toggle('hidden', !t.garageOpen || t.phase !== 'playing' || blockMainOverlays);
+      this.garageModal.classList.toggle('flex', t.garageOpen && t.phase === 'playing' && !blockMainOverlays);
 
-      this.pauseModal.classList.toggle('hidden', t.phase !== 'paused');
-      this.pauseModal.classList.toggle('flex', t.phase === 'paused');
+      this.pauseModal.classList.toggle('hidden', t.phase !== 'paused' || blockMainOverlays);
+      this.pauseModal.classList.toggle('flex', t.phase === 'paused' && !blockMainOverlays);
 
-      this.gameOverModal.classList.toggle('hidden', t.phase !== 'gameover');
-      this.gameOverModal.classList.toggle('flex', t.phase === 'gameover');
+      this.gameOverModal.classList.toggle('hidden', t.phase !== 'gameover' || blockMainOverlays);
+      this.gameOverModal.classList.toggle('flex', t.phase === 'gameover' && !blockMainOverlays);
 
       if (t.phase === 'gameover') {
         this.goReasonEl.textContent =
@@ -934,6 +990,19 @@ export class GameHud {
     this.distEl.innerHTML = `${Math.round(t.distance)}<span class="text-sm font-bold text-amber-400 ml-0.5">m</span>`;
     this.bestEl.textContent = `${Math.round(t.bestDistance)}m`;
     this.coinsEl.textContent = `${Math.round(t.coins)}`;
+
+    if (t.ghostActive && t.ghostDeltaMeters !== null && t.phase === 'playing') {
+      const ahead = t.ghostDeltaMeters >= 0;
+      const sign = ahead ? '+' : '-';
+      this.ghostDeltaEl.textContent = `GHOST ${sign}${Math.abs(t.ghostDeltaMeters).toFixed(1)}m`;
+      this.ghostDeltaEl.classList.remove('hidden');
+      this.ghostDeltaEl.classList.toggle('text-emerald-300', ahead);
+      this.ghostDeltaEl.classList.toggle('border-emerald-400/45', ahead);
+      this.ghostDeltaEl.classList.toggle('text-amber-300', !ahead);
+      this.ghostDeltaEl.classList.toggle('border-amber-400/45', !ahead);
+    } else {
+      this.ghostDeltaEl.classList.add('hidden');
+    }
 
     if (t.lastComboText && t.lastComboAge < 1.8) {
       this.comboEl.textContent = t.lastComboText;
@@ -1023,12 +1092,21 @@ export class GameHud {
     this.weatherBtn.classList.toggle('border-cyan-400/45', isDynamicWeather);
 
     this.garageBtn.classList.toggle('hud-option-active', t.garageOpen);
+    this.telemetryBtn.classList.toggle('border-cyan-400/60', t.proTelemetryOpen);
+    this.telemetryBtn.classList.toggle('text-cyan-300', t.proTelemetryOpen);
+    this.telemetryBtn.classList.toggle('bg-cyan-950/75', t.proTelemetryOpen);
 
     // Mute state
     this.muteBtn.classList.toggle('text-rose-400', t.muted);
     this.muteBtn.classList.toggle('border-rose-400/50', t.muted);
 
-    // Slow-Mo & Auto-Restart toggles
+    // Ghost, Slow-Mo & Auto-Restart toggles
+    this.ghostToggleBtn.textContent = t.ghostEnabled ? 'ON' : 'OFF';
+    this.ghostToggleBtn.classList.toggle('bg-cyan-500', t.ghostEnabled);
+    this.ghostToggleBtn.classList.toggle('text-slate-950', t.ghostEnabled);
+    this.ghostToggleBtn.classList.toggle('bg-slate-800', !t.ghostEnabled);
+    this.ghostToggleBtn.classList.toggle('text-slate-300', !t.ghostEnabled);
+
     this.slowMoToggleBtn.textContent = t.slowMoEnabled ? 'ON' : 'OFF';
     this.slowMoToggleBtn.classList.toggle('bg-cyan-500', t.slowMoEnabled);
     this.slowMoToggleBtn.classList.toggle('text-slate-950', t.slowMoEnabled);

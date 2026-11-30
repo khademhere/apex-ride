@@ -23,6 +23,15 @@ import {
   computeTimeOfDayLighting,
   stepBigAirSlowMo,
 } from './director';
+import {
+  GhostFrame,
+  GhostStorage,
+  decodeGhostRecord,
+  encodeGhostRecord,
+  sampleGhostAtTime,
+} from './ghost';
+import { buildProTelemetryFrame, classifyWheelSurface } from './telemetry';
+import { REPLAY_CAPACITY, ReplayRingBuffer } from './replay';
 
 test('terrain height curve starts flat at spawn and maintains driveable slopes', () => {
   assert.equal(terrainHeightAt(0), 0);
@@ -348,4 +357,137 @@ test('time-of-day cycle, big-air slow-mo, and director camera clamp behave deter
   const groundY = terrainHeightAt(30);
   assert.ok(clampDirectorCameraY(groundY - 1.5, groundY, 5.0) >= groundY + 0.95);
 });
+
+test('ghost storage enforces 50m threshold, record overwrite, quota pruning, and shortest-arc interpolation', () => {
+  const mem = new Map<string, string>();
+  let throwNextSet = false;
+  const mockStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      if (throwNextSet) {
+        throwNextSet = false;
+        throw new Error('QuotaExceededError');
+      }
+      mem.set(k, v);
+    },
+  };
+
+  const frames: GhostFrame[] = [
+    { t: 0, x: 0, y: 1, rot: 3.1, wheelOffsets: [0.1, 0.2], wheelSpin: 0, boost: false },
+    { t: 0.05, x: 10, y: 2, rot: -3.1, wheelOffsets: [0.3, 0.4], wheelSpin: 1.5, boost: true },
+  ];
+
+  const gs = new GhostStorage(mockStorage);
+  assert.equal(gs.maybeSaveRun('alpine', 'trophy', 42, frames), false, 'Rejects run under 50m');
+  assert.equal(gs.maybeSaveRun('alpine', 'trophy', 88, frames), true, 'Saves run >= 50m');
+  assert.equal(gs.maybeSaveRun('alpine', 'trophy', 75, frames), false, 'Does not overwrite better record');
+  assert.equal(gs.maybeSaveRun('alpine', 'trophy', 120, frames), true, 'Overwrites with new personal best');
+
+  // Verify QuotaExceededError prunes oldest biome and preserves newly saved biome
+  gs.maybeSaveRun('volcanic', 'buggy', 95, frames);
+  const alpineRec = gs.getGhost('alpine');
+  if (alpineRec) alpineRec.savedAt = 1000;
+  const volcRec = gs.getGhost('volcanic');
+  if (volcRec) volcRec.savedAt = 2000;
+
+  throwNextSet = true;
+  assert.equal(gs.maybeSaveRun('glacial', 'crawler', 140, frames), true);
+  assert.equal(gs.getGhost('alpine'), null, 'Oldest biome pruned on quota error');
+  assert.ok(gs.getGhost('glacial') !== null, 'Newly saved biome preserved');
+
+  // Verify compact encode/decode round-trip
+  const decoded = decodeGhostRecord(encodeGhostRecord(gs.getGhost('glacial')!));
+  assert.ok(decoded !== null);
+  assert.equal(decoded.bestDistance, 140);
+  assert.ok(Math.abs(decoded.frames[1].x - 10) < 0.02);
+
+  // Verify shortest-arc interpolation across +-PI wraparound & post-finish fade
+  const sampledMid = sampleGhostAtTime(frames, 0.025);
+  assert.ok(sampledMid !== null);
+  assert.ok(Math.abs(sampledMid.frame.x - 5) < 1e-6);
+  assert.ok(Math.abs(Math.abs(sampledMid.frame.rot) - Math.PI) < 0.06, 'Wraps cleanly across PI instead of spinning 360deg');
+  assert.ok(Math.abs(sampledMid.frame.wheelOffsets[0] - 0.2) < 1e-6);
+
+  const sampledOver = sampleGhostAtTime(frames, 0.6);
+  assert.ok(sampledOver !== null && sampledOver.finished);
+  assert.ok(sampledOver.fadeAlpha < 1 && sampledOver.fadeAlpha > 0);
+});
+
+test('pro telemetry builds 2-axle and 3-axle snapshots with surface tags and 8 look-ahead samples', () => {
+  const ai = new PredictiveAutoplay();
+
+  const trophyPhys = new VehiclePhysics('trophy');
+  trophyPhys.step({ throttle: 1, brake: 0, lean: 0, nitro: true }, [], FIXED_DT);
+  const fuelNear = [{ id: 1, type: 'fuel' as const, x: trophyPhys.x + 14, y: 2, collected: false }];
+  const trophyFrame = buildProTelemetryFrame(
+    trophyPhys,
+    ai,
+    'FULL SEND',
+    'alpine',
+    true,
+    fuelNear
+  );
+  assert.equal(trophyFrame.axles.length, 2);
+  assert.equal(trophyFrame.lookAhead.length, 8);
+  assert.equal(trophyFrame.upcomingFuels.length, 1);
+  assert.equal(trophyFrame.aiState, 'FULL SEND');
+
+  const crawlerPhys = new VehiclePhysics('crawler');
+  const crawlerFrame = buildProTelemetryFrame(crawlerPhys, ai, 'MANUAL', 'glacial', true, []);
+  assert.equal(crawlerFrame.axles.length, 3);
+  assert.deepEqual(
+    crawlerFrame.axles.map((a) => a.id),
+    ['REAR', 'MID', 'FRONT']
+  );
+
+  // Surface classification checks
+  assert.equal(classifyWheelSurface(false, 10, 'alpine', true), 'AIR');
+  assert.equal(classifyWheelSurface(true, 10, 'alpine', false), 'DRY');
+  const spans = [...getWetPatchSpansForChunk(0), ...getWetPatchSpansForChunk(1)];
+  if (spans.length > 0) {
+    assert.equal(classifyWheelSurface(true, spans[0].centerX, 'alpine', true), 'WET');
+    assert.equal(classifyWheelSurface(true, spans[0].centerX, 'glacial', true), 'ICE');
+  }
+});
+
+test('replay ring buffer clamps early runs, wraps at 600 frames, and interpolates sub-frames', () => {
+  const buf = new ReplayRingBuffer();
+
+  // Record ~3.5 seconds (210 frames at 60 Hz)
+  for (let i = 0; i < 210; i++) {
+    const t = i / 60;
+    buf.recordStep(1 / 60, (slot) => {
+      slot.t = t;
+      slot.chassisX = i * 0.25;
+      slot.chassisY = 1.5;
+      slot.chassisRot = i === 0 ? 3.1 : -3.1;
+      slot.wheelOffsets[0] = i * 0.001;
+    });
+  }
+  assert.equal(buf.count, 210);
+  assert.ok(Math.abs(buf.getMinOffsetSec() - -(209 / 60)) < 0.02, 'Early-run min offset tracks ~3.5s');
+
+  const out = { ...buf['frames'][0], wheelOffsets: [0, 0, 0] as [number, number, number], wheelSpins: [0, 0, 0] as [number, number, number], wheelGrounded: [true, true, false] as [boolean, boolean, boolean], ghostWheelOffsets: [0, 0, 0] as [number, number, number] };
+  buf.sampleAtOffset(-9.5, out);
+  assert.ok(Math.abs(out.chassisX - 0) < 1e-4, 'Clamps scrub earlier than earliest frame cleanly');
+
+  // Sub-frame interpolation halfway between last 2 frames (-1/120s)
+  buf.sampleAtOffset(-(1 / 120), out);
+  const expectedMidX = (208 * 0.25 + 209 * 0.25) * 0.5;
+  assert.ok(Math.abs(out.chassisX - expectedMidX) < 0.02, 'Interpolates smoothly between adjacent 60Hz frames');
+
+  // Push past 600-frame capacity to verify wraparound keeps latest 600 frames
+  for (let i = 210; i < 660; i++) {
+    buf.recordStep(1 / 60, (slot) => {
+      slot.t = i / 60;
+      slot.chassisX = i;
+    });
+  }
+  assert.equal(buf.count, REPLAY_CAPACITY);
+  buf.sampleAtOffset(buf.getMinOffsetSec(), out);
+  assert.ok(Math.abs(out.chassisX - 15) < 0.5, 'Oldest retained frame after 660 pushes is index 60 (60 * 0.25 = 15)');
+  buf.sampleAtOffset(0, out);
+  assert.ok(Math.abs(out.chassisX - 659) < 0.5, 'Latest retained frame is 659');
+});
+
 

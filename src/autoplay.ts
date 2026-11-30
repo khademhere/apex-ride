@@ -1,4 +1,4 @@
-import { AIStateLabel, CollectibleItem, ControlInput } from './types';
+import { AIStateLabel, CollectibleItem, ControlInput, LookAheadSample } from './types';
 import { terrainHeightAt, terrainSlopeAt } from './terrain';
 import { VehiclePhysics } from './physics';
 
@@ -66,6 +66,22 @@ export class PredictiveAutoplay {
     this.tipStartX = 0;
     this.tipInitialSign = 1;
     this.nitroEngaged = false;
+  }
+
+  public sampleLookAheadPoints(x: number, out?: LookAheadSample[]): LookAheadSample[] {
+    const target = out ?? [];
+    target.length = 0;
+    for (let i = 0; i < LOOKAHEAD_DISTANCES.length; i++) {
+      const dx = LOOKAHEAD_DISTANCES[i];
+      const lx = x + dx;
+      target.push({
+        dx,
+        x: lx,
+        y: terrainHeightAt(lx),
+        slope: terrainSlopeAt(lx),
+      });
+    }
+    return target;
   }
 
   public compute(

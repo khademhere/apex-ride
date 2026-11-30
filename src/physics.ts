@@ -67,6 +67,11 @@ export class VehiclePhysics {
   public chassisContactActive = false;
   public isTippedOnEnd = false;
 
+  // Read-only telemetry exports (never affect simulation)
+  public lastLongG = 0;
+  public lastVertG = 1;
+  public lastTorquePct = 0;
+
   private airAccumAngle = 0;
   private roofUpsideDownTimer = 0;
   private outOfFuelStoppedTimer = 0;
@@ -157,6 +162,9 @@ export class VehiclePhysics {
     this.relativePitch = 0;
     this.chassisContactActive = false;
     this.isTippedOnEnd = false;
+    this.lastLongG = 0;
+    this.lastVertG = 1;
+    this.lastTorquePct = 0;
   }
 
   public switchVehicleKeepRun(vehicleId: VehicleId, upgrades: UpgradeMultipliers = this.upgrades): void {
@@ -462,6 +470,16 @@ export class VehiclePhysics {
     }
     this.wasGrounded = grounded > 0;
     events.landingImpact = maxWheelImpact;
+
+    // Read-only felt G-forces (world X acceleration & vertical contact G, smoothed lightly)
+    const rawLongG = (fx / this.spec.mass) / 9.81;
+    const rawVertG = (fy / this.spec.mass + GRAVITY) / 9.81;
+    this.lastLongG += (Math.max(-3.5, Math.min(3.5, rawLongG)) - this.lastLongG) * Math.min(1, dt * 18);
+    this.lastVertG += (Math.max(-2.5, Math.min(4.0, rawVertG)) - this.lastVertG) * Math.min(1, dt * 18);
+    this.lastTorquePct = Math.max(
+      0,
+      Math.min(100, (wantsNitro ? 100 : Math.max(effThrottle, brake * 0.7) * 100))
+    );
 
     // Integrate chassis linear & angular motion
     this.vx += (fx / this.spec.mass) * dt;

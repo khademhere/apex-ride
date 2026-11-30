@@ -6,6 +6,7 @@ export type ResolutionScale = 1.0 | 1.5 | 2.0;
 export type WeatherMode = 'clear' | 'dynamic';
 export type TimeOfDayMode = 'dynamic' | 'dawn' | 'golden' | 'twilight' | 'midnight';
 export type UpgradeStatKey = 'engine' | 'suspension' | 'tires' | 'turbo';
+export type ReplayCameraMode = 'recorded' | CameraMode;
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 export type GameOverReason = 'wreck' | 'fuel' | null;
 
@@ -185,6 +186,56 @@ export interface TelemetrySnapshot {
   renderWidth: number;
   renderHeight: number;
   muted: boolean;
+  ghostEnabled: boolean;
+  ghostActive: boolean;
+  ghostDeltaMeters: number | null;
+  ghostRecordDistance: number;
+  proTelemetryOpen: boolean;
+  replayActive: boolean;
+  replayPlaying: boolean;
+  replaySpeed: 0.25 | 0.5 | 1.0;
+  replayOffsetSec: number;
+  replayMinOffsetSec: number;
+  replayCameraMode: ReplayCameraMode;
+  replayFromGameOver: boolean;
+}
+
+export type TelemetrySurfaceTag = 'DRY' | 'WET' | 'ICE' | 'AIR';
+
+export interface ProAxleTelemetry {
+  id: string;
+  compression: number; // 0..1 normalized
+  grounded: boolean;
+  slipRatio: number;
+  normalForce: number;
+  surface: TelemetrySurfaceTag;
+}
+
+export interface LookAheadSample {
+  dx: number;
+  x: number;
+  y: number;
+  slope: number;
+}
+
+export interface ProTelemetryFrame {
+  axles: ProAxleTelemetry[];
+  maxSlip: number;
+  tractionPct: number;
+  surfaceTag: TelemetrySurfaceTag;
+  torquePct: number;
+  nitroActive: boolean;
+  nitroPct: number;
+  gLong: number;
+  gVert: number;
+  speedKmh: number;
+  rpmNorm: number;
+  vehicleX: number;
+  vehicleY: number;
+  vehicleAngle: number;
+  aiState: AIStateLabel;
+  lookAhead: LookAheadSample[];
+  upcomingFuels: Array<{ dx: number; y: number }>;
 }
 
 export const BIOMES: Record<BiomeId, BiomeConfig> = {

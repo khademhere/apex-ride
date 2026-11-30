@@ -14,6 +14,7 @@ import {
   ControlInput,
   GamePhase,
   GraphicsPreset,
+  LookAheadSample,
   ResolutionScale,
   TelemetrySnapshot,
   TimeOfDayMode,
@@ -38,6 +39,9 @@ import {
   TimeOfDayLightingState,
   computeTimeOfDayLighting,
 } from './director';
+import { GhostController } from './ghost';
+import { ProTelemetryHud, buildProTelemetryFrame } from './telemetry';
+import { LiveStateSnapshot, ReplayController, ReplayFrame } from './replay';
 
 const SKY_VERTEX_SHADER = `
   varying vec3 vWorldDir;
@@ -166,6 +170,9 @@ class ApexRidgeApp {
   private readonly photoMode: PhotoModeController;
   private readonly garage: GarageStore;
   private readonly director = new DirectorController();
+  private readonly ghost: GhostController;
+  private readonly proTelemetry: ProTelemetryHud;
+  private readonly replay: ReplayController;
 
   private phase: GamePhase = 'title';
   private biomeId: BiomeId = 'alpine';
@@ -182,7 +189,12 @@ class ApexRidgeApp {
   private slowMoEnabled = true;
   private slowMoActive = false;
   private garageOpen = false;
+  private proTelemetryOpen = false;
   private aiStateLabel: AIStateLabel = 'MANUAL';
+  private runElapsed = 0;
+  private lastBrakeInput = 0;
+  private readonly lookAheadScratch: LookAheadSample[] = [];
+  private replaySavedFov = 48;
 
   private lastComboText = '';
   private lastComboAge = 99;
@@ -330,6 +342,9 @@ class ApexRidgeApp {
     this.vehicleRig = new VehicleRig(this.textures.vehicle, this.vehicleId);
     this.scene.add(this.vehicleRig.root);
 
+    this.ghost = new GhostController(this.textures.vehicle);
+    this.scene.add(this.ghost.root);
+
     this.particles = new ParticleSystem();
     this.scene.add(this.particles.root);
 
@@ -349,7 +364,15 @@ class ApexRidgeApp {
       this.composer.addPass(new OutputPass());
     }
 
-    // HUD & 360° Photo Mode
+    // HUD, Pro Telemetry, Action Replay & 360° Photo Mode
+    this.proTelemetry = new ProTelemetryHud(rootEl);
+
+    this.replay = new ReplayController(rootEl, {
+      onOpenPhotoMode: () => this.togglePhotoMode(true),
+      onExitReplay: () => this.exitReplay(),
+      onStateChange: () => this.pushHudSnapshot(),
+    });
+
     this.hud = new GameHud(rootEl, {
       onStart: (withAutoplay) => this.startGame(withAutoplay),
       onRestart: () => this.restartRun(),
@@ -368,6 +391,9 @@ class ApexRidgeApp {
       onToggleWeather: () => this.toggleWeather(),
       onTogglePhotoMode: () => this.togglePhotoMode(),
       onToggleGarage: (force) => this.toggleGarage(force),
+      onToggleGhost: () => this.toggleGhost(),
+      onToggleTelemetry: () => this.toggleProTelemetry(),
+      onEnterReplay: (fromGameOver) => this.enterReplay(fromGameOver),
       onToggleMute: () => this.toggleMute(),
       onSelectVehicle: (id) => this.selectVehicle(id),
       onSelectBiome: (id) => this.selectBiome(id),
@@ -440,7 +466,7 @@ class ApexRidgeApp {
       }
 
       if (code === 'KeyP') {
-        if (this.phase === 'playing' || this.photoMode.active) {
+        if (this.phase === 'playing' || this.replay.active || this.photoMode.active) {
           e.preventDefault();
           this.togglePhotoMode();
           return;
@@ -455,8 +481,28 @@ class ApexRidgeApp {
         }
       }
 
+      if (code === 'KeyV') {
+        if (!this.photoMode.active && !this.garageOpen && (this.phase === 'playing' || this.phase === 'gameover')) {
+          e.preventDefault();
+          if (this.replay.active) {
+            this.exitReplay();
+          } else {
+            this.enterReplay(this.phase === 'gameover');
+          }
+          return;
+        }
+      }
+
+      if (code === 'KeyT') {
+        if (this.phase === 'playing' && !this.photoMode.active && !this.replay.active && !this.garageOpen) {
+          e.preventDefault();
+          this.toggleProTelemetry();
+          return;
+        }
+      }
+
       if (code === 'KeyG') {
-        if (this.phase === 'playing' && !this.photoMode.active) {
+        if (this.phase === 'playing' && !this.photoMode.active && !this.replay.active) {
           e.preventDefault();
           this.toggleGarage();
           return;
@@ -469,6 +515,11 @@ class ApexRidgeApp {
           this.togglePhotoMode(false);
           return;
         }
+        if (this.replay.active) {
+          e.preventDefault();
+          this.exitReplay();
+          return;
+        }
         if (this.garageOpen) {
           e.preventDefault();
           this.toggleGarage(false);
@@ -479,6 +530,14 @@ class ApexRidgeApp {
           this.togglePause();
           return;
         }
+      }
+
+      if (this.replay.active && !this.photoMode.active) {
+        if (code === 'Space') {
+          e.preventDefault();
+          this.replay.togglePlayPause();
+        }
+        return;
       }
 
       if (this.photoMode.active || this.garageOpen) {
@@ -646,6 +705,8 @@ class ApexRidgeApp {
     this.tireTracks.setBiome(biomeId);
     this.weather.setBiome(biomeId);
     this.particles.setBiome(biomeId);
+    this.replay.buffer.reset();
+    this.ghost.loadBiomeGhost(biomeId);
     this.updateTimeOfDayLighting(0, false);
   }
 
@@ -687,7 +748,12 @@ class ApexRidgeApp {
   }
 
   private selectBiome(id: BiomeId): void {
+    if (this.phase === 'playing') {
+      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance);
+    }
     this.applyBiome(id);
+    this.ghost.startNewRun(id);
+    this.pushHudSnapshot();
   }
 
   private startGame(withAutoplay: boolean): void {
@@ -699,6 +765,12 @@ class ApexRidgeApp {
     if (this.photoMode.active) {
       this.togglePhotoMode(false);
     }
+    if (this.replay.active) {
+      this.replay.exit();
+    }
+    if (this.phase === 'playing' || this.phase === 'gameover') {
+      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance);
+    }
     this.garageOpen = false;
     this.keysHeld.clear();
     this.pedalGasHeld = false;
@@ -709,6 +781,11 @@ class ApexRidgeApp {
     this.autoplayAI.reset();
     this.director.reset();
     this.slowMoActive = false;
+    this.runElapsed = 0;
+    this.lastBrakeInput = 0;
+    this.replay.buffer.reset();
+    this.proTelemetry.resetHistory();
+    this.ghost.startNewRun(this.biomeId);
     this.terrain.resetCollectibles();
     this.terrain.update(0, this.simTime);
     this.tireTracks.reset();
@@ -718,11 +795,18 @@ class ApexRidgeApp {
     this.gameOverTimer = 0;
     this.shakeTrauma = 0;
     this.setPhase('playing');
+    this.pushHudSnapshot();
   }
 
   private returnToTitle(): void {
     if (this.photoMode.active) {
       this.togglePhotoMode(false);
+    }
+    if (this.replay.active) {
+      this.replay.exit();
+    }
+    if (this.phase === 'playing' || this.phase === 'gameover') {
+      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance);
     }
     this.garageOpen = false;
     this.autoplayEnabled = false;
@@ -731,6 +815,11 @@ class ApexRidgeApp {
     this.autoplayAI.reset();
     this.director.reset();
     this.slowMoActive = false;
+    this.runElapsed = 0;
+    this.lastBrakeInput = 0;
+    this.replay.buffer.reset();
+    this.proTelemetry.resetHistory();
+    this.ghost.startNewRun(this.biomeId);
     this.terrain.resetCollectibles();
     this.tireTracks.reset();
     this.weather.reset();
@@ -811,12 +900,92 @@ class ApexRidgeApp {
     this.pushHudSnapshot();
   }
 
+  private toggleGhost(): void {
+    this.ghost.setEnabled(!this.ghost.enabled, this.biomeId);
+    this.pushHudSnapshot();
+  }
+
+  private toggleProTelemetry(): void {
+    this.proTelemetryOpen = !this.proTelemetryOpen;
+    this.proTelemetry.setVisible(this.proTelemetryOpen);
+    this.pushHudSnapshot();
+  }
+
+  private enterReplay(fromGameOver: boolean): void {
+    if (this.replay.active || !this.replay.canEnter()) return;
+    if (this.photoMode.active) {
+      this.photoMode.exit();
+    }
+    this.garageOpen = false;
+    this.hud.toggleDrawer(false);
+    this.keysHeld.clear();
+    this.pedalGasHeld = false;
+    this.pedalBrakeHeld = false;
+    this.pedalNitroHeld = false;
+    this.audio.setPaused(true);
+
+    const liveSnapshot: LiveStateSnapshot = {
+      x: this.physics.x,
+      y: this.physics.y,
+      angle: this.physics.angle,
+      wheelOffsets: this.physics.wheels.map((w) => w.compression),
+      wheelSpins: this.physics.wheels.map((w) => w.spinAngle),
+      camPos: this.camPos.clone(),
+      camTarget: this.camTarget.clone(),
+      camFov: this.currentFov,
+      nightFactor: this.timeOfDayState?.nightFactor ?? 0,
+    };
+
+    if (this.replay.enter(liveSnapshot, fromGameOver)) {
+      this.pushHudSnapshot();
+    }
+  }
+
+  private exitReplay(): void {
+    if (!this.replay.active) return;
+    if (this.photoMode.active) {
+      this.photoMode.exit();
+    }
+    const live = this.replay.exit();
+    if (live) {
+      this.vehicleRig.syncPose(
+        live.x,
+        live.y,
+        live.angle,
+        live.wheelOffsets,
+        live.wheelSpins,
+        0,
+        true
+      );
+      this.vehicleRig.setNightBeamStrength(live.nightFactor);
+      this.camPos.copy(live.camPos);
+      this.camTarget.copy(live.camTarget);
+      this.currentFov = live.camFov;
+      this.camera.position.copy(live.camPos);
+      this.camera.lookAt(live.camTarget);
+      this.camera.fov = live.camFov;
+      this.camera.updateProjectionMatrix();
+      this.terrain.update(live.x, this.simTime);
+      this.ghost.updatePlayback(
+        live.x,
+        live.y,
+        this.runElapsed,
+        this.simTime,
+        this.phase === 'playing'
+      );
+    }
+    this.accumulator = 0;
+    this.lastTimestamp = performance.now();
+    this.audio.setPaused(this.phase === 'paused' || this.phase === 'gameover' || this.garageOpen);
+    this.pushHudSnapshot();
+  }
+
   private togglePhotoMode(force?: boolean): void {
     const next = force !== undefined ? force : !this.photoMode.active;
     if (next === this.photoMode.active) return;
 
     if (next) {
-      if (this.phase !== 'playing') return;
+      if (this.phase !== 'playing' && !this.replay.active) return;
       this.garageOpen = false;
       this.keysHeld.clear();
       this.pedalGasHeld = false;
@@ -825,19 +994,38 @@ class ApexRidgeApp {
       this.hud.toggleDrawer(false);
       this.shakeTrauma = 0;
       this.audio.setPaused(true);
-      this.camera.fov = this.baseFov;
-      this.camera.updateProjectionMatrix();
-      this.photoMode.enter(this.physics.x, this.physics.y, this.camTarget);
+
+      if (this.replay.active) {
+        this.replay.playing = false;
+        this.replay.showBar(false);
+        const f = this.replay.sampleCurrent();
+        this.replaySavedFov = this.camera.fov;
+        this.photoMode.enter(
+          f.chassisX,
+          f.chassisY,
+          new THREE.Vector3(f.camTargetX, f.camTargetY, f.camTargetZ)
+        );
+      } else {
+        this.camera.fov = this.baseFov;
+        this.camera.updateProjectionMatrix();
+        this.photoMode.enter(this.physics.x, this.physics.y, this.camTarget);
+      }
     } else {
       const restored = this.photoMode.exit();
       this.camPos.copy(restored.pos);
       this.camTarget.copy(restored.target);
-      this.currentFov = this.baseFov;
-      this.camera.fov = this.baseFov;
-      this.camera.updateProjectionMatrix();
-      this.accumulator = 0;
-      this.lastTimestamp = performance.now();
-      this.audio.setPaused(this.phase === 'paused' || this.phase === 'gameover');
+      if (this.replay.active) {
+        this.camera.fov = this.replaySavedFov;
+        this.camera.updateProjectionMatrix();
+        this.replay.showBar(true);
+      } else {
+        this.currentFov = this.baseFov;
+        this.camera.fov = this.baseFov;
+        this.camera.updateProjectionMatrix();
+        this.accumulator = 0;
+        this.lastTimestamp = performance.now();
+        this.audio.setPaused(this.phase === 'paused' || this.phase === 'gameover');
+      }
     }
     this.pushHudSnapshot();
   }
@@ -931,6 +1119,9 @@ class ApexRidgeApp {
       }
 
       if (!isTitleDemo) {
+        this.runElapsed += FIXED_DT;
+        this.ghost.recordStep(this.physics, FIXED_DT);
+
         const gainedCoins = this.physics.coins - prevRunCoins;
         if (gainedCoins > 0) {
           this.garage.addCoins(gainedCoins);
@@ -953,11 +1144,13 @@ class ApexRidgeApp {
         this.garage.recordBestDistance(this.biomeId, this.physics.distance);
 
         if (this.physics.gameOverReason !== null) {
+          this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance);
           this.setPhase('gameover');
           break;
         }
       }
     }
+    this.lastBrakeInput = activeInput.brake;
 
     if (useAI) {
       this.hud.setPedalVisual(
@@ -1180,8 +1373,84 @@ class ApexRidgeApp {
       renderWidth: this.renderer.domElement.width,
       renderHeight: this.renderer.domElement.height,
       muted: this.audio.muted,
+      ghostEnabled: this.ghost.enabled,
+      ghostActive: this.ghost.currentActive,
+      ghostDeltaMeters: this.ghost.currentDeltaMeters,
+      ghostRecordDistance: this.ghost.getRecordDistance(),
+      proTelemetryOpen: this.proTelemetryOpen,
+      replayActive: this.replay.active,
+      replayPlaying: this.replay.playing,
+      replaySpeed: this.replay.speed,
+      replayOffsetSec: this.replay.offsetSec,
+      replayMinOffsetSec: this.replay.buffer.getMinOffsetSec(),
+      replayCameraMode: this.replay.cameraMode,
+      replayFromGameOver: this.replay.openedFromGameOver,
     };
     this.hud.update(snap, this.garage.getSnapshot());
+  }
+
+  private applyReplayFrameToScene(f: ReplayFrame, applyCamera: boolean): void {
+    this.vehicleRig.syncPose(
+      f.chassisX,
+      f.chassisY,
+      f.chassisRot,
+      f.wheelOffsets,
+      f.wheelSpins,
+      f.brakeGlow,
+      true
+    );
+    this.vehicleRig.setNightBeamStrength(f.headlightIntensity);
+    this.ghost.applyReplayPose(
+      f.hasGhost,
+      f.ghostX,
+      f.ghostY,
+      f.ghostRot,
+      f.ghostWheelOffsets,
+      f.ghostWheelSpin,
+      f.ghostBoost,
+      f.chassisX,
+      f.chassisY,
+      this.simTime
+    );
+    this.terrain.update(f.chassisX, f.t);
+    this.weather.update(this.physics, 0, f.t, this.camera.position.x, this.camera.position.y, true);
+    this.particles.update(0, this.camera.position.x, this.camera.position.y);
+
+    if (applyCamera) {
+      const gy = terrainHeightAt(f.chassisX);
+      if (this.replay.cameraMode === 'recorded') {
+        this.camera.position.set(f.camPosX, f.camPosY, f.camPosZ);
+        this.camera.lookAt(f.camTargetX, f.camTargetY, f.camTargetZ);
+        if (Math.abs(this.camera.fov - f.camFov) > 0.02) {
+          this.camera.fov = f.camFov;
+          this.camera.updateProjectionMatrix();
+        }
+      } else if (this.replay.cameraMode === 'action') {
+        this.camera.position.set(f.chassisX - 2.2, Math.max(gy + 1.0, f.chassisY + 3.4), 17.2);
+        this.camera.lookAt(f.chassisX + 2.2, f.chassisY + 0.5, 0);
+      } else if (this.replay.cameraMode === 'chase') {
+        this.camera.position.set(f.chassisX - 5.8, Math.max(gy + 0.9, f.chassisY + 2.0), 10.2);
+        this.camera.lookAt(f.chassisX + 1.8, f.chassisY + 0.45, 0);
+      } else {
+        const ang = (f.t * 0.65) % (Math.PI * 2);
+        const dx = Math.cos(ang) * 7.5;
+        const dz = 8.5 + Math.sin(ang) * 3.8;
+        const cy = Math.max(gy + 1.15, f.chassisY + 2.4 + Math.sin(f.t * 0.9) * 0.8);
+        this.camera.position.set(f.chassisX + dx, cy, dz);
+        this.camera.lookAt(f.chassisX + 0.6, f.chassisY + 0.45, 0);
+      }
+    }
+
+    this.skyMesh.position.copy(this.camera.position);
+    const sunDir = this.skyUniforms.uSunDir.value;
+    this.keyLight.position.set(
+      f.chassisX + sunDir.x * 36 + 8,
+      f.chassisY + Math.max(16, sunDir.y * 42),
+      18
+    );
+    this.keyLight.target.position.set(f.chassisX + 2, f.chassisY, 0);
+    this.keyLight.target.updateMatrixWorld();
+    this.rimLight.position.set(f.chassisX - 16, f.chassisY + 10, -20);
   }
 
   private tick = (): void => {
@@ -1200,24 +1469,36 @@ class ApexRidgeApp {
       this.shakeTrauma = 0;
       this.slowMoActive = false;
       this.photoMode.update();
-      this.skyMesh.position.copy(this.camera.position);
-      this.weather.update(
-        this.physics,
-        0,
-        this.simTime,
-        this.camera.position.x,
-        this.camera.position.y,
-        true
-      );
-      const sunDir = this.skyUniforms.uSunDir.value;
-      this.keyLight.position.set(
-        this.physics.x + sunDir.x * 36 + 8,
-        this.physics.y + Math.max(16, sunDir.y * 42),
-        18
-      );
-      this.keyLight.target.position.set(this.physics.x + 2, this.physics.y, 0);
-      this.keyLight.target.updateMatrixWorld();
-      this.rimLight.position.set(this.physics.x - 16, this.physics.y + 10, -20);
+      this.proTelemetry.update(null, 0, this.resolutionScale, false);
+
+      if (this.replay.active) {
+        this.applyReplayFrameToScene(this.replay.sampleCurrent(), false);
+      } else {
+        this.skyMesh.position.copy(this.camera.position);
+        this.weather.update(
+          this.physics,
+          0,
+          this.simTime,
+          this.camera.position.x,
+          this.camera.position.y,
+          true
+        );
+        const sunDir = this.skyUniforms.uSunDir.value;
+        this.keyLight.position.set(
+          this.physics.x + sunDir.x * 36 + 8,
+          this.physics.y + Math.max(16, sunDir.y * 42),
+          18
+        );
+        this.keyLight.target.position.set(this.physics.x + 2, this.physics.y, 0);
+        this.keyLight.target.updateMatrixWorld();
+        this.rimLight.position.set(this.physics.x - 16, this.physics.y + 10, -20);
+      }
+    } else if (this.replay.active) {
+      this.shakeTrauma = 0;
+      this.slowMoActive = false;
+      this.proTelemetry.update(null, 0, this.resolutionScale, false);
+      const f = this.replay.step(dt);
+      this.applyReplayFrameToScene(f, true);
     } else {
       const worldPaused = this.phase === 'paused' || this.garageOpen;
       const slowMo =
@@ -1246,6 +1527,61 @@ class ApexRidgeApp {
         worldPaused
       );
       this.particles.update(simDt, this.camera.position.x, this.camera.position.y);
+
+      this.ghost.updatePlayback(
+        this.physics.x,
+        this.physics.y,
+        this.runElapsed,
+        this.simTime,
+        this.phase === 'playing'
+      );
+
+      if (this.phase === 'playing' && !worldPaused && simDt > 0) {
+        this.replay.buffer.recordStep(simDt, (slot) => {
+          slot.t = this.simTime;
+          slot.chassisX = this.physics.x;
+          slot.chassisY = this.physics.y;
+          slot.chassisRot = this.physics.angle;
+          slot.wheelCount = this.physics.wheels.length;
+          for (let i = 0; i < 3; i++) {
+            const w = this.physics.wheels[i];
+            slot.wheelOffsets[i] = w ? w.compression : 0;
+            slot.wheelSpins[i] = w ? w.spinAngle : 0;
+            slot.wheelGrounded[i] = w ? w.grounded : false;
+            slot.ghostWheelOffsets[i] = this.ghost.currentWheelOffsets[i] ?? 0;
+          }
+          slot.nitroIntensity = this.physics.nitroActive ? 1 : 0;
+          slot.brakeGlow = this.lastBrakeInput;
+          slot.headlightIntensity = this.timeOfDayState?.nightFactor ?? 0;
+          slot.camPosX = this.camera.position.x;
+          slot.camPosY = this.camera.position.y;
+          slot.camPosZ = this.camera.position.z;
+          slot.camTargetX = this.camTarget.x;
+          slot.camTargetY = this.camTarget.y;
+          slot.camTargetZ = this.camTarget.z;
+          slot.camFov = this.camera.fov;
+          slot.hasGhost = this.ghost.currentActive;
+          slot.ghostX = this.ghost.currentX;
+          slot.ghostY = this.ghost.currentY;
+          slot.ghostRot = this.ghost.currentRot;
+          slot.ghostWheelSpin = this.ghost.currentWheelSpin;
+          slot.ghostBoost = this.ghost.currentBoost;
+        });
+      }
+
+      const showPro = this.proTelemetryOpen && this.phase === 'playing' && !this.garageOpen;
+      const proFrame = showPro
+        ? buildProTelemetryFrame(
+            this.physics,
+            this.autoplayAI,
+            this.aiStateLabel,
+            this.biomeId,
+            this.weather.getWeatherMode() === 'dynamic',
+            this.terrain.getNearbyCollectibles(this.physics.x),
+            this.lookAheadScratch
+          )
+        : null;
+      this.proTelemetry.update(proFrame, dt, this.resolutionScale, showPro);
     }
 
     // Render frame
@@ -1297,6 +1633,7 @@ class ApexRidgeApp {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.pmremEnvTex?.dispose();
+    this.ghost.dispose();
     this.tireTracks.dispose();
     this.weather.dispose();
     this.photoMode.dispose();
