@@ -1,6 +1,7 @@
 import { AIStateLabel, CollectibleItem, ControlInput, LookAheadSample } from './types';
 import { terrainHeightAt, terrainSlopeAt } from './terrain';
 import { VehiclePhysics } from './physics';
+import { PROP_CHUNK_WIDTH, getBridgeSpanForChunk } from './props';
 
 const LOOKAHEAD_DISTANCES = [5, 10, 15, 21, 27, 33, 39, 45];
 const GRAVITY = 16.8;
@@ -87,7 +88,8 @@ export class PredictiveAutoplay {
   public compute(
     physics: VehiclePhysics,
     collectibles: CollectibleItem[],
-    dt: number
+    dt: number,
+    ecoMode = false
   ): AutoplayOutput {
     const x = physics.x;
     const vx = physics.vx;
@@ -384,7 +386,7 @@ export class PredictiveAutoplay {
       }
     }
 
-    if (fuelNorm < 0.58 && upcomingFuelDist < 42) {
+    if (fuelNorm < (ecoMode ? 0.75 : 0.58) && upcomingFuelDist < (ecoMode ? 50 : 42)) {
       this.mode = 'CRUISE';
       this.nitroEngaged = false;
       const targetFuelSpeed = upcomingFuelDist < 18 ? 13.0 : 15.5;
@@ -407,25 +409,33 @@ export class PredictiveAutoplay {
       midSlope >= 0.22 ||
       slopeNow >= 0.16;
 
+    // Anti-wheelie calibration for high-torque EV & lightweight Twin-Turbo sand rail
+    const isHighWheelieRig =
+      physics.spec.id === 'sand-rail' || physics.spec.id === 'cyber-rover';
+    const wheelieGuardPitch = isHighWheelieRig ? 0.18 : 0.26;
+    const throttleClamp =
+      isHighWheelieRig && relPitch > 0.34 ? 0.62 : 1.0;
+
     if (bigHillAhead && !(sharpCrestRisk > 0.54 && vx > 17.5 && slopeNow > 0.24)) {
       this.mode = 'MOMENTUM_CHARGE';
       const nitroNorm = physics.getNitroNorm();
-      const steepClimbNeed =
-        slopeNow >= 0.22 || nearSlope >= 0.28 || cumulativeClimb >= 5.2;
-      if (sharpCrestRisk >= 0.42 || nitroNorm < 10 || Math.abs(relPitch) > 0.38) {
+      const steepClimbNeed = ecoMode
+        ? peakForwardSlope >= 0.42 && slopeNow >= 0.28
+        : slopeNow >= 0.22 || nearSlope >= 0.28 || cumulativeClimb >= 5.2;
+      if (sharpCrestRisk >= 0.42 || nitroNorm < (ecoMode ? 30 : 10) || Math.abs(relPitch) > 0.36) {
         this.nitroEngaged = false;
-      } else if (steepClimbNeed && nitroNorm > 30 && physics.groundedWheelCount > 0) {
+      } else if (steepClimbNeed && nitroNorm > (ecoMode ? 45 : 30) && physics.groundedWheelCount > 0) {
         this.nitroEngaged = true;
       }
 
-      const targetAngle = Math.max(-0.5, Math.min(0.55, Math.atan(slopeNow) - 0.05));
+      const targetAngle = Math.max(-0.5, Math.min(0.55, Math.atan(slopeNow) - (isHighWheelieRig ? 0.08 : 0.05)));
       const err = targetAngle - physics.angle;
       const lean = Math.max(
         -0.95,
-        Math.min(0.3, err * 2.8 - physics.angularVel * 0.45 - (relPitch > 0.26 ? 0.4 : 0))
+        Math.min(0.3, err * 3.0 - physics.angularVel * 0.48 - (relPitch > wheelieGuardPitch ? 0.48 : 0))
       );
       return {
-        input: { throttle: 1.0, brake: 0, lean, nitro: this.nitroEngaged },
+        input: { throttle: throttleClamp, brake: 0, lean, nitro: this.nitroEngaged },
         stateLabel: 'MOMENTUM CHARGE',
         mode: 'MOMENTUM_CHARGE',
       };
@@ -449,21 +459,34 @@ export class PredictiveAutoplay {
       };
     }
 
+    // Bridge Cross indicator check
+    const bridgeSpan = getBridgeSpanForChunk(Math.floor(x / PROP_CHUNK_WIDTH));
+    const onBridge = Boolean(bridgeSpan && x >= bridgeSpan.startX && x <= bridgeSpan.endX);
+
     // Normal Rolling Cruise (CRUISE)
     this.mode = 'CRUISE';
-    const maxSafeCruise = farSlope < -0.25 ? 20.5 : 25.0;
+    const maxSafeCruise = ecoMode
+      ? farSlope < -0.25
+        ? 17.5
+        : 20.5
+      : farSlope < -0.25
+      ? 20.5
+      : 25.0;
     const speedErr = maxSafeCruise - vx;
-    const throttle =
-      speedErr > -0.5 ? Math.max(0.5, Math.min(1.0, speedErr * 0.3 + 0.76)) : 0.25;
+    let throttle =
+      speedErr > -0.5 ? Math.max(0.42, Math.min(ecoMode && slopeNow < 0.08 ? 0.78 : 1.0, speedErr * 0.3 + 0.72)) : 0.22;
+    if (isHighWheelieRig && relPitch > 0.32) {
+      throttle = Math.min(throttle, 0.58);
+    }
     const brake = speedErr < -4.2 ? Math.min(0.4, (-speedErr - 4.2) * 0.1) : 0;
 
     return {
       input: {
         throttle,
         brake,
-        lean: midSlope > 0.18 ? -0.2 : 0,
+        lean: relPitch > wheelieGuardPitch ? -0.45 : midSlope > 0.18 ? -0.2 : 0,
       },
-      stateLabel: 'CRUISE',
+      stateLabel: onBridge ? 'BRIDGE CROSS' : 'CRUISE',
       mode: 'CRUISE',
     };
   }

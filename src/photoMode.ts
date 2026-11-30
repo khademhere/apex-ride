@@ -24,6 +24,10 @@ export interface PhotoModeDeps {
   bloomPass: UnrealBloomPass | null;
   isSoftwareGl: boolean;
   onExit: () => void;
+  onPhotoPostFxBegin?: () => { vignette: number; grain: number };
+  onPhotoPostFxChange?: (vignette: number, grain: number) => void;
+  onPhotoPostFxExit?: () => void;
+  onPhotoCaptured?: () => void;
 }
 
 export class PhotoModeController {
@@ -42,6 +46,10 @@ export class PhotoModeController {
   private readonly exposureValEl: HTMLElement;
   private readonly bloomSlider: HTMLInputElement;
   private readonly bloomValEl: HTMLElement;
+  private readonly vignetteSlider: HTMLInputElement;
+  private readonly vignetteValEl: HTMLElement;
+  private readonly grainSlider: HTMLInputElement;
+  private readonly grainValEl: HTMLElement;
   private readonly hideUiBtn: HTMLButtonElement;
   private readonly captureBtn: HTMLButtonElement;
   private readonly exitBtn: HTMLButtonElement;
@@ -96,8 +104,20 @@ export class PhotoModeController {
 
       <label class="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 whitespace-nowrap shrink-0">
         <span>Bloom</span>
-        <input data-photo="bloom" type="range" min="0" max="0.8" step="0.02" value="0.36" class="w-16 accent-amber-400 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed" />
+        <input data-photo="bloom" type="range" min="0" max="0.8" step="0.02" value="0.36" class="w-14 accent-amber-400 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed" />
         <span data-photo="bloom-val" class="w-8 text-right tabular-nums text-white font-bold">0.36</span>
+      </label>
+
+      <label class="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 whitespace-nowrap shrink-0">
+        <span>Vig</span>
+        <input data-photo="vignette" type="range" min="0" max="0.6" step="0.02" value="0.22" class="w-14 accent-amber-400 cursor-pointer" />
+        <span data-photo="vignette-val" class="w-8 text-right tabular-nums text-white font-bold">0.22</span>
+      </label>
+
+      <label class="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 whitespace-nowrap shrink-0">
+        <span>Grain</span>
+        <input data-photo="grain" type="range" min="0" max="0.06" step="0.002" value="0.018" class="w-14 accent-amber-400 cursor-pointer" />
+        <span data-photo="grain-val" class="w-9 text-right tabular-nums text-white font-bold">0.018</span>
       </label>
 
       <div class="flex items-center gap-1.5 pl-2 border-l border-white/12 shrink-0">
@@ -129,6 +149,10 @@ export class PhotoModeController {
     this.exposureValEl = this.barEl.querySelector('[data-photo="exposure-val"]')!;
     this.bloomSlider = this.barEl.querySelector('[data-photo="bloom"]')!;
     this.bloomValEl = this.barEl.querySelector('[data-photo="bloom-val"]')!;
+    this.vignetteSlider = this.barEl.querySelector('[data-photo="vignette"]')!;
+    this.vignetteValEl = this.barEl.querySelector('[data-photo="vignette-val"]')!;
+    this.grainSlider = this.barEl.querySelector('[data-photo="grain"]')!;
+    this.grainValEl = this.barEl.querySelector('[data-photo="grain-val"]')!;
     this.hideUiBtn = this.barEl.querySelector('[data-photo="hide-ui"]')!;
     this.captureBtn = this.barEl.querySelector('[data-photo="capture"]')!;
     this.exitBtn = this.barEl.querySelector('[data-photo="exit"]')!;
@@ -165,6 +189,16 @@ export class PhotoModeController {
       }
       this.bloomValEl.textContent = bloom.toFixed(2);
     });
+
+    const syncPostFx = () => {
+      const vig = Number(this.vignetteSlider.value);
+      const gr = Number(this.grainSlider.value);
+      this.vignetteValEl.textContent = vig.toFixed(2);
+      this.grainValEl.textContent = gr.toFixed(3);
+      this.deps.onPhotoPostFxChange?.(vig, gr);
+    };
+    this.vignetteSlider.addEventListener('input', syncPostFx);
+    this.grainSlider.addEventListener('input', syncPostFx);
 
     this.hideUiBtn.addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
@@ -207,6 +241,12 @@ export class PhotoModeController {
     this.bloomValEl.textContent = this.savedBloomStrength.toFixed(2);
     this.bloomSlider.disabled = !this.deps.bloomPass;
 
+    const pfInit = this.deps.onPhotoPostFxBegin?.() ?? { vignette: 0.22, grain: 0.018 };
+    this.vignetteSlider.value = pfInit.vignette.toFixed(2);
+    this.vignetteValEl.textContent = pfInit.vignette.toFixed(2);
+    this.grainSlider.value = pfInit.grain.toFixed(3);
+    this.grainValEl.textContent = pfInit.grain.toFixed(3);
+
     this.controls.target.set(vehicleX, vehicleY + 0.45, 0);
     this.controls.autoRotate = false;
     this.autoOrbitBtn.setAttribute('aria-pressed', 'false');
@@ -239,6 +279,7 @@ export class PhotoModeController {
     if (this.deps.bloomPass) {
       this.deps.bloomPass.strength = this.savedBloomStrength;
     }
+    this.deps.onPhotoPostFxExit?.();
 
     delete document.body.dataset.photoMode;
     this.barEl.classList.add('hidden');
@@ -283,6 +324,7 @@ export class PhotoModeController {
     document.body.appendChild(a);
     a.click();
     a.remove();
+    this.deps.onPhotoCaptured?.();
     return dataUrl;
   }
 

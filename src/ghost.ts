@@ -1,9 +1,17 @@
 import * as THREE from 'three';
-import { BiomeId, VehicleId } from './types';
+import {
+  BIOMES,
+  BiomeId,
+  VehicleId,
+  normalizeBiomeId,
+  normalizeVehicleId,
+} from './types';
 import { SharedVehicleTextures } from './textures';
 import { VehicleRig } from './vehicleMesh';
 import { terrainHeightAt } from './terrain';
 import { VehiclePhysics } from './physics';
+
+const ALL_BIOME_IDS = Object.keys(BIOMES) as BiomeId[];
 
 export const GHOST_STORAGE_KEY = 'apex_ridge_ghosts_v1';
 export const GHOST_ENABLED_KEY = 'apex_ridge_ghost_enabled_v1';
@@ -79,10 +87,26 @@ export function encodeGhostRecord(record: GhostRecord): CompactGhostPayload {
 
 export function decodeGhostRecord(raw: unknown): GhostRecord | null {
   if (!raw || typeof raw !== 'object') return null;
-  const p = raw as Partial<CompactGhostPayload>;
+  const p = raw as Omit<Partial<CompactGhostPayload>, 'b' | 'v'> & { b?: unknown; v?: unknown };
+  const validB =
+    p.b === 'alpine' ||
+    p.b === 'volcanic' ||
+    p.b === 'glacial' ||
+    p.b === 'aurora' ||
+    p.b === 'cyber-canyon' ||
+    p.b === 'monsoon';
+  const validV =
+    p.v === 'trophy' ||
+    p.v === 'buggy' ||
+    p.v === 'crawler' ||
+    p.v === 'baja-truck' ||
+    p.v === 'rally-buggy' ||
+    p.v === 'armored-6x6' ||
+    p.v === 'cyber-rover' ||
+    p.v === 'sand-rail';
   if (
-    (p.b !== 'alpine' && p.b !== 'volcanic' && p.b !== 'glacial') ||
-    (p.v !== 'trophy' && p.v !== 'buggy' && p.v !== 'crawler') ||
+    !validB ||
+    !validV ||
     typeof p.d !== 'number' ||
     typeof p.dur !== 'number' ||
     typeof p.wc !== 'number' ||
@@ -114,8 +138,8 @@ export function decodeGhostRecord(raw: unknown): GhostRecord | null {
   }
 
   return {
-    biomeId: p.b,
-    vehicleId: p.v,
+    biomeId: normalizeBiomeId(p.b),
+    vehicleId: normalizeVehicleId(p.v),
     bestDistance: p.d,
     duration: p.dur,
     savedAt: typeof p.s === 'number' ? p.s : Date.now(),
@@ -218,6 +242,7 @@ export function sampleGhostAtTime(
 
 export class GhostStorage {
   private cache: Partial<Record<BiomeId, GhostRecord>> = {};
+  private seededCache: Record<string, GhostRecord> = {};
 
   constructor(storage?: Pick<Storage, 'getItem' | 'setItem'>) {
     this.storageRef = storage;
@@ -243,12 +268,22 @@ export class GhostStorage {
       if (!raw) return;
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       if (!parsed || typeof parsed !== 'object') return;
-      for (const b of ['alpine', 'volcanic', 'glacial'] as BiomeId[]) {
-        const decoded = decodeGhostRecord(parsed[b]);
-        if (decoded) this.cache[b] = decoded;
+      for (const key of Object.keys(parsed)) {
+        const decoded = decodeGhostRecord(parsed[key]);
+        if (decoded) {
+          if (key.includes(':')) {
+            this.seededCache[key] = decoded;
+          } else {
+            const existing = this.cache[decoded.biomeId];
+            if (!existing || decoded.bestDistance > existing.bestDistance) {
+              this.cache[decoded.biomeId] = decoded;
+            }
+          }
+        }
       }
     } catch {
       this.cache = {};
+      this.seededCache = {};
     }
   }
 
@@ -257,10 +292,13 @@ export class GhostStorage {
     if (!ls) return false;
 
     const serialize = () => {
-      const payload: Partial<Record<BiomeId, CompactGhostPayload>> = {};
-      for (const b of ['alpine', 'volcanic', 'glacial'] as BiomeId[]) {
+      const payload: Record<string, CompactGhostPayload> = {};
+      for (const b of ALL_BIOME_IDS) {
         const rec = this.cache[b];
         if (rec) payload[b] = encodeGhostRecord(rec);
+      }
+      for (const [k, rec] of Object.entries(this.seededCache)) {
+        if (rec) payload[k] = encodeGhostRecord(rec);
       }
       return JSON.stringify(payload);
     };
@@ -269,31 +307,39 @@ export class GhostStorage {
       ls.setItem(GHOST_STORAGE_KEY, serialize());
       return true;
     } catch {
-      // QuotaExceededError or blocked: prune oldest biome other than newly saved record and retry once
-      let oldestBiome: BiomeId | null = null;
-      let oldestTs = Infinity;
-      for (const b of ['alpine', 'volcanic', 'glacial'] as BiomeId[]) {
-        if (b === protectedBiome) continue;
-        const rec = this.cache[b];
-        if (rec && rec.savedAt < oldestTs) {
-          oldestTs = rec.savedAt;
-          oldestBiome = b;
+      // QuotaExceededError or blocked: prune oldest seeded or biome record other than protectedBiome
+      const seedKeys = Object.keys(this.seededCache);
+      if (seedKeys.length > 0) {
+        delete this.seededCache[seedKeys[0]];
+      } else {
+        let oldestBiome: BiomeId | null = null;
+        let oldestTs = Infinity;
+        for (const b of ALL_BIOME_IDS) {
+          if (b === protectedBiome) continue;
+          const rec = this.cache[b];
+          if (rec && rec.savedAt < oldestTs) {
+            oldestTs = rec.savedAt;
+            oldestBiome = b;
+          }
+        }
+        if (oldestBiome) {
+          delete this.cache[oldestBiome];
         }
       }
-      if (oldestBiome) {
-        delete this.cache[oldestBiome];
-        try {
-          ls.setItem(GHOST_STORAGE_KEY, serialize());
-          return true;
-        } catch {
-          return false;
-        }
+      try {
+        ls.setItem(GHOST_STORAGE_KEY, serialize());
+        return true;
+      } catch {
+        return false;
       }
-      return false;
     }
   }
 
-  public getGhost(biomeId: BiomeId): GhostRecord | null {
+  public getGhost(biomeId: BiomeId, seedCode?: string): GhostRecord | null {
+    if (seedCode) {
+      const seeded = this.seededCache[`${biomeId}:${seedCode}`];
+      if (seeded) return seeded;
+    }
     return this.cache[biomeId] ?? null;
   }
 
@@ -301,12 +347,14 @@ export class GhostStorage {
     biomeId: BiomeId,
     vehicleId: VehicleId,
     distance: number,
-    frames: readonly GhostFrame[]
+    frames: readonly GhostFrame[],
+    seedCode?: string
   ): boolean {
     if (!Number.isFinite(distance) || distance < MIN_GHOST_SAVE_DISTANCE || frames.length < 2) {
       return false;
     }
-    const existing = this.cache[biomeId];
+    const seedKey = seedCode ? `${biomeId}:${seedCode}` : null;
+    const existing = seedKey ? this.seededCache[seedKey] : this.cache[biomeId];
     if (existing && distance <= existing.bestDistance) {
       return false;
     }
@@ -321,8 +369,7 @@ export class GhostStorage {
       boost: f.boost,
     }));
     const duration = copiedFrames[copiedFrames.length - 1].t;
-
-    this.cache[biomeId] = {
+    const record: GhostRecord = {
       biomeId,
       vehicleId,
       bestDistance: Math.round(distance * 100) / 100,
@@ -331,12 +378,19 @@ export class GhostStorage {
       frames: copiedFrames,
     };
 
+    if (seedKey) {
+      this.seededCache[seedKey] = record;
+    } else {
+      this.cache[biomeId] = record;
+    }
+
     this.persistAll(biomeId);
     return true;
   }
 
   public clearAll(): void {
     this.cache = {};
+    this.seededCache = {};
     const ls = this.getStorage();
     if (!ls) return;
     try {
@@ -474,7 +528,7 @@ export class GhostController {
     });
   }
 
-  public setEnabled(enabled: boolean, activeBiome: BiomeId): void {
+  public setEnabled(enabled: boolean, activeBiome: BiomeId, seedCode?: string): void {
     this.enabled = enabled;
     saveGhostEnabled(enabled);
     if (!enabled) {
@@ -482,12 +536,12 @@ export class GhostController {
       this.currentActive = false;
       this.currentDeltaMeters = null;
     } else {
-      this.loadBiomeGhost(activeBiome);
+      this.loadBiomeGhost(activeBiome, seedCode);
     }
   }
 
-  public loadBiomeGhost(biomeId: BiomeId): void {
-    this.activeRecord = this.storage.getGhost(biomeId);
+  public loadBiomeGhost(biomeId: BiomeId, seedCode?: string): void {
+    this.activeRecord = this.storage.getGhost(biomeId, seedCode);
     if (!this.enabled || !this.activeRecord) {
       this.disposeGhostVisuals();
       this.currentActive = false;
@@ -567,11 +621,11 @@ export class GhostController {
     this.root.add(group);
   }
 
-  public startNewRun(biomeId: BiomeId): void {
+  public startNewRun(biomeId: BiomeId, seedCode?: string): void {
     this.recordingFrames.length = 0;
     this.recordElapsed = 0;
     this.nextSampleAt = 0;
-    this.loadBiomeGhost(biomeId);
+    this.loadBiomeGhost(biomeId, seedCode);
   }
 
   public recordStep(physics: VehiclePhysics, dt: number): void {
@@ -595,10 +649,15 @@ export class GhostController {
     });
   }
 
-  public finalizeRun(biomeId: BiomeId, vehicleId: VehicleId, distance: number): boolean {
-    const saved = this.storage.maybeSaveRun(biomeId, vehicleId, distance, this.recordingFrames);
+  public finalizeRun(
+    biomeId: BiomeId,
+    vehicleId: VehicleId,
+    distance: number,
+    seedCode?: string
+  ): boolean {
+    const saved = this.storage.maybeSaveRun(biomeId, vehicleId, distance, this.recordingFrames, seedCode);
     if (saved && this.enabled) {
-      this.loadBiomeGhost(biomeId);
+      this.loadBiomeGhost(biomeId, seedCode);
     }
     return saved;
   }

@@ -1,6 +1,24 @@
+import { AudioMixerConfig, BiomeId, DrivetrainType } from './types';
+
+export const AUDIO_STORAGE_KEY = 'apex_ridge_audio_v1';
+
+export function createDefaultAudioMixerConfig(): AudioMixerConfig {
+  return {
+    version: 1,
+    master: 0.78,
+    sfx: 0.85,
+    ambient: 0.62,
+    muted: false,
+  };
+}
+
 export class ProceduralAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private sfxGain: GainNode | null = null;
+  private ambientGain: GainNode | null = null;
+
   private engineGain: GainNode | null = null;
   private oscPrimary: OscillatorNode | null = null;
   private oscSub: OscillatorNode | null = null;
@@ -10,10 +28,89 @@ export class ProceduralAudioEngine {
   private engineFilter: BiquadFilterNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
 
+  // Ambient biome layers + airspeed wind
+  private windFilter: BiquadFilterNode | null = null;
+  private windGain: GainNode | null = null;
+  private biomeBedFilter: BiquadFilterNode | null = null;
+  private biomeBedGain: GainNode | null = null;
+  private biomeBedOsc: OscillatorNode | null = null;
+  private biomeBedOscGain: GainNode | null = null;
+
+  private mixer: AudioMixerConfig;
   public muted = false;
   private initialized = false;
   private suspendedForPause = false;
+  private replayAttenuated = false;
   private prevNitroActive = false;
+  private prevBoostActive = false;
+  private drivetrain: DrivetrainType = 'combustion';
+  private biomeId: BiomeId = 'alpine';
+
+  constructor() {
+    this.mixer = this.loadMixer();
+    this.muted = this.mixer.muted;
+  }
+
+  private loadMixer(): AudioMixerConfig {
+    const fallback = createDefaultAudioMixerConfig();
+    try {
+      const raw = localStorage.getItem(AUDIO_STORAGE_KEY);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw) as Partial<AudioMixerConfig>;
+      const clamp01 = (v: unknown, def: number) =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : def;
+      return {
+        version: 1,
+        master: clamp01(parsed.master, fallback.master),
+        sfx: clamp01(parsed.sfx, fallback.sfx),
+        ambient: clamp01(parsed.ambient, fallback.ambient),
+        muted: typeof parsed.muted === 'boolean' ? parsed.muted : fallback.muted,
+      };
+    } catch {
+      return fallback;
+    }
+  }
+
+  private saveMixer(): void {
+    try {
+      localStorage.setItem(AUDIO_STORAGE_KEY, JSON.stringify(this.mixer));
+    } catch {
+      // Ignore blocked storage
+    }
+  }
+
+  public getMixerConfig(): AudioMixerConfig {
+    return { ...this.mixer };
+  }
+
+  public setMixer(patch: Partial<AudioMixerConfig>): void {
+    const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+    if (typeof patch.master === 'number') this.mixer.master = clamp01(patch.master);
+    if (typeof patch.sfx === 'number') this.mixer.sfx = clamp01(patch.sfx);
+    if (typeof patch.ambient === 'number') this.mixer.ambient = clamp01(patch.ambient);
+    if (typeof patch.muted === 'boolean') {
+      this.mixer.muted = patch.muted;
+      this.muted = patch.muted;
+    }
+    this.saveMixer();
+    this.applyBusGains(0.04);
+  }
+
+  private applyBusGains(tau = 0.05): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const masterTarget = this.mixer.muted ? 0 : this.mixer.master * 0.38;
+    const replayMult = this.replayAttenuated ? 0.38 : 1.0;
+    this.masterGain?.gain.setTargetAtTime(masterTarget, now, tau);
+    this.sfxGain?.gain.setTargetAtTime(this.mixer.sfx * replayMult, now, tau);
+    this.ambientGain?.gain.setTargetAtTime(this.mixer.ambient, now, tau);
+  }
+
+  public setReplayAttenuation(active: boolean): void {
+    if (this.replayAttenuated === active) return;
+    this.replayAttenuated = active;
+    this.applyBusGains(0.08);
+  }
 
   public unlock(): void {
     if (this.initialized) {
@@ -33,9 +130,28 @@ export class ProceduralAudioEngine {
       this.ctx = ctx;
 
       const master = ctx.createGain();
-      master.gain.value = this.muted ? 0 : 0.28;
+      master.gain.value = this.mixer.muted ? 0 : this.mixer.master * 0.38;
       master.connect(ctx.destination);
       this.masterGain = master;
+
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -14;
+      comp.knee.value = 12;
+      comp.ratio.value = 4;
+      comp.attack.value = 0.005;
+      comp.release.value = 0.18;
+      comp.connect(master);
+      this.compressor = comp;
+
+      const sfxBus = ctx.createGain();
+      sfxBus.gain.value = this.mixer.sfx * (this.replayAttenuated ? 0.38 : 1);
+      sfxBus.connect(comp);
+      this.sfxGain = sfxBus;
+
+      const ambBus = ctx.createGain();
+      ambBus.gain.value = this.mixer.ambient;
+      ambBus.connect(comp);
+      this.ambientGain = ambBus;
 
       // Engine synth (sawtooth + sub triangle through dynamic lowpass filter)
       const filter = ctx.createBiquadFilter();
@@ -46,7 +162,7 @@ export class ProceduralAudioEngine {
       const eGain = ctx.createGain();
       eGain.gain.value = 0.0;
       filter.connect(eGain);
-      eGain.connect(master);
+      eGain.connect(sfxBus);
       this.engineFilter = filter;
       this.engineGain = eGain;
 
@@ -71,12 +187,12 @@ export class ProceduralAudioEngine {
       const tGain = ctx.createGain();
       tGain.gain.value = 0.0;
       tOsc.connect(tGain);
-      tGain.connect(master);
+      tGain.connect(sfxBus);
       tOsc.start();
       this.turboOsc = tOsc;
       this.turboGain = tGain;
 
-      // Gravel / tire skid noise buffer
+      // Shared white-noise buffer for skid, blowoff & biome wind/rain
       const bufferLen = ctx.sampleRate * 1.5;
       const noiseBuf = ctx.createBuffer(1, bufferLen, ctx.sampleRate);
       const ch = noiseBuf.getChannelData(0);
@@ -84,6 +200,8 @@ export class ProceduralAudioEngine {
         ch[i] = Math.random() * 2 - 1;
       }
       this.noiseBuf = noiseBuf;
+
+      // Gravel / tire skid noise
       const noiseSrc = ctx.createBufferSource();
       noiseSrc.buffer = noiseBuf;
       noiseSrc.loop = true;
@@ -97,21 +215,64 @@ export class ProceduralAudioEngine {
       sGain.gain.value = 0;
       noiseSrc.connect(skidFilter);
       skidFilter.connect(sGain);
-      sGain.connect(master);
+      sGain.connect(sfxBus);
       noiseSrc.start();
       this.skidGain = sGain;
 
+      // Airspeed wind layer -> ambient bus
+      const windSrc = ctx.createBufferSource();
+      windSrc.buffer = noiseBuf;
+      windSrc.loop = true;
+      const wFilter = ctx.createBiquadFilter();
+      wFilter.type = 'bandpass';
+      wFilter.frequency.value = 420;
+      wFilter.Q.value = 0.85;
+      const wGain = ctx.createGain();
+      wGain.gain.value = 0.015;
+      windSrc.connect(wFilter);
+      wFilter.connect(wGain);
+      wGain.connect(ambBus);
+      windSrc.start();
+      this.windFilter = wFilter;
+      this.windGain = wGain;
+
+      // Procedural Biome ambient noise bed + sub drone -> ambient bus
+      const bedSrc = ctx.createBufferSource();
+      bedSrc.buffer = noiseBuf;
+      bedSrc.loop = true;
+      const bFilter = ctx.createBiquadFilter();
+      bFilter.type = 'bandpass';
+      bFilter.frequency.value = 650;
+      bFilter.Q.value = 0.7;
+      const bGain = ctx.createGain();
+      bGain.gain.value = 0.05;
+      bedSrc.connect(bFilter);
+      bFilter.connect(bGain);
+      bGain.connect(ambBus);
+      bedSrc.start();
+      this.biomeBedFilter = bFilter;
+      this.biomeBedGain = bGain;
+
+      const bedOsc = ctx.createOscillator();
+      bedOsc.type = 'sine';
+      bedOsc.frequency.value = 54;
+      const bedOscG = ctx.createGain();
+      bedOscG.gain.value = 0.02;
+      bedOsc.connect(bedOscG);
+      bedOscG.connect(ambBus);
+      bedOsc.start();
+      this.biomeBedOsc = bedOsc;
+      this.biomeBedOscGain = bedOscG;
+
       this.initialized = true;
+      this.applyBiomeAmbience(0.05);
     } catch {
       // Ignore Web Audio blocks gracefully
     }
   }
 
   public setMuted(mute: boolean): void {
-    this.muted = mute;
-    if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(mute ? 0 : 0.28, this.ctx.currentTime, 0.04);
-    }
+    this.setMixer({ muted: mute });
   }
 
   public setPaused(paused: boolean): void {
@@ -123,6 +284,74 @@ export class ProceduralAudioEngine {
       this.skidGain.gain.setTargetAtTime(0, now, 0.03);
       this.turboGain.gain.setTargetAtTime(0, now, 0.03);
     }
+  }
+
+  public setDrivetrain(drivetrain: DrivetrainType): void {
+    this.drivetrain = drivetrain;
+    if (!this.initialized || !this.oscPrimary || !this.oscSub) return;
+    if (drivetrain === 'ev') {
+      this.oscPrimary.type = 'sine';
+      this.oscSub.type = 'triangle';
+    } else {
+      this.oscPrimary.type = 'sawtooth';
+      this.oscSub.type = 'triangle';
+    }
+  }
+
+  public setBiome(biomeId: BiomeId): void {
+    if (this.biomeId === biomeId) return;
+    this.biomeId = biomeId;
+    this.applyBiomeAmbience(0.4); // ~1.2s smooth exponential crossfade
+  }
+
+  private applyBiomeAmbience(tau: number): void {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.biomeId === 'alpine') {
+      this.biomeBedFilter?.type && (this.biomeBedFilter.type = 'bandpass');
+      this.biomeBedFilter?.frequency.setTargetAtTime(760, now, tau);
+      this.biomeBedFilter?.Q.setTargetAtTime(0.8, now, tau);
+      this.biomeBedGain?.gain.setTargetAtTime(0.055, now, tau);
+      this.biomeBedOsc?.frequency.setTargetAtTime(62, now, tau);
+      this.biomeBedOscGain?.gain.setTargetAtTime(0.015, now, tau);
+    } else if (this.biomeId === 'volcanic') {
+      this.biomeBedFilter?.type && (this.biomeBedFilter.type = 'lowpass');
+      this.biomeBedFilter?.frequency.setTargetAtTime(240, now, tau);
+      this.biomeBedFilter?.Q.setTargetAtTime(1.5, now, tau);
+      this.biomeBedGain?.gain.setTargetAtTime(0.095, now, tau);
+      this.biomeBedOsc?.frequency.setTargetAtTime(42, now, tau);
+      this.biomeBedOscGain?.gain.setTargetAtTime(0.055, now, tau);
+    } else if (this.biomeId === 'cyber-canyon') {
+      this.biomeBedFilter?.type && (this.biomeBedFilter.type = 'bandpass');
+      this.biomeBedFilter?.frequency.setTargetAtTime(520, now, tau);
+      this.biomeBedFilter?.Q.setTargetAtTime(1.8, now, tau);
+      this.biomeBedGain?.gain.setTargetAtTime(0.05, now, tau);
+      this.biomeBedOsc?.frequency.setTargetAtTime(84, now, tau);
+      this.biomeBedOscGain?.gain.setTargetAtTime(0.03, now, tau);
+    } else if (this.biomeId === 'monsoon') {
+      this.biomeBedFilter?.type && (this.biomeBedFilter.type = 'bandpass');
+      this.biomeBedFilter?.frequency.setTargetAtTime(1650, now, tau);
+      this.biomeBedFilter?.Q.setTargetAtTime(0.55, now, tau);
+      this.biomeBedGain?.gain.setTargetAtTime(0.115, now, tau);
+      this.biomeBedOsc?.frequency.setTargetAtTime(52, now, tau);
+      this.biomeBedOscGain?.gain.setTargetAtTime(0.032, now, tau);
+    } else {
+      // arctic / aurora howling crystalline gale
+      this.biomeBedFilter?.type && (this.biomeBedFilter.type = 'bandpass');
+      this.biomeBedFilter?.frequency.setTargetAtTime(1120, now, tau);
+      this.biomeBedFilter?.Q.setTargetAtTime(2.6, now, tau);
+      this.biomeBedGain?.gain.setTargetAtTime(0.068, now, tau);
+      this.biomeBedOsc?.frequency.setTargetAtTime(110, now, tau);
+      this.biomeBedOscGain?.gain.setTargetAtTime(0.025, now, tau);
+    }
+  }
+
+  public updateAmbientSpeed(speedMs: number): void {
+    if (!this.initialized || !this.ctx || !this.windGain || !this.windFilter) return;
+    const now = this.ctx.currentTime;
+    const norm = Math.max(0, Math.min(1, speedMs / 34));
+    this.windFilter.frequency.setTargetAtTime(280 + norm * 1450, now, 0.08);
+    this.windGain.gain.setTargetAtTime(this.suspendedForPause ? 0.005 : 0.012 + norm * 0.095, now, 0.08);
   }
 
   public updateContinuous(
@@ -137,19 +366,59 @@ export class ProceduralAudioEngine {
 
     if (!active || this.suspendedForPause) {
       this.prevNitroActive = false;
+      this.prevBoostActive = false;
       this.engineGain?.gain.setTargetAtTime(0, now, 0.05);
       this.turboGain?.gain.setTargetAtTime(0, now, 0.05);
       this.skidGain?.gain.setTargetAtTime(0, now, 0.05);
       return;
     }
 
-    if (this.prevNitroActive && !nitroActive) {
-      this.playBlowOff();
+    const rpmNorm = Math.max(0, Math.min(1, (rpm - 1000) / 7200));
+
+    if (this.drivetrain === 'ev') {
+      this.prevNitroActive = nitroActive;
+      this.prevBoostActive = false;
+      if (this.oscPrimary.type !== 'sine') this.oscPrimary.type = 'sine';
+
+      const evBase = 115 + rpmNorm * 490 + (nitroActive ? 140 : 0);
+      this.oscPrimary.frequency.setTargetAtTime(evBase, now, 0.03);
+      this.oscSub.frequency.setTargetAtTime(evBase * 1.498, now, 0.03);
+
+      this.engineFilter?.frequency.setTargetAtTime(
+        680 + rpmNorm * 1950 + (nitroActive ? 900 : 0),
+        now,
+        0.04
+      );
+      this.engineGain?.gain.setTargetAtTime(
+        0.035 + throttle * 0.08 + rpmNorm * 0.05 + (nitroActive ? 0.045 : 0),
+        now,
+        0.04
+      );
+
+      const plasmaAmt = nitroActive ? 0.065 : throttle * rpmNorm * 0.024;
+      this.turboOsc?.frequency.setTargetAtTime(920 + rpmNorm * 1650 + (nitroActive ? 600 : 0), now, 0.04);
+      this.turboGain?.gain.setTargetAtTime(plasmaAmt, now, 0.05);
+      this.skidGain?.gain.setTargetAtTime(Math.min(0.16, skidIntensity * 0.14), now, 0.04);
+      return;
+    }
+
+    if (this.oscPrimary.type !== 'sawtooth') this.oscPrimary.type = 'sawtooth';
+
+    const highBoostNow =
+      nitroActive || (this.drivetrain === 'twin-turbo' && throttle > 0.65 && rpmNorm > 0.45);
+    if (
+      (this.prevNitroActive && !nitroActive) ||
+      (this.drivetrain === 'twin-turbo' && this.prevBoostActive && !highBoostNow && throttle < 0.25)
+    ) {
+      this.playBlowOff(this.drivetrain === 'twin-turbo');
     }
     this.prevNitroActive = nitroActive;
+    this.prevBoostActive = highBoostNow;
 
-    const rpmNorm = Math.max(0, Math.min(1, (rpm - 1000) / 7200));
-    const baseFreq = 36 + rpmNorm * 118 + (nitroActive ? 14 : 0);
+    const baseFreq =
+      this.drivetrain === 'twin-turbo'
+        ? 31 + rpmNorm * 114 + (nitroActive ? 16 : 0)
+        : 36 + rpmNorm * 118 + (nitroActive ? 14 : 0);
     this.oscPrimary.frequency.setTargetAtTime(baseFreq, now, 0.03);
     this.oscSub.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.03);
 
@@ -158,43 +427,52 @@ export class ProceduralAudioEngine {
       now,
       0.04
     );
-    this.engineGain?.gain.setTargetAtTime(0.11 + throttle * 0.14 + (nitroActive ? 0.05 : 0), now, 0.05);
+    this.engineGain?.gain.setTargetAtTime(
+      0.11 + throttle * 0.14 + (nitroActive ? 0.05 : 0),
+      now,
+      0.05
+    );
 
-    // Turbo spool whine (surges during Nitro boost)
-    const baseTurbo = Math.max(0, (rpmNorm - 0.48) * throttle) * 0.045;
-    const turboAmt = nitroActive ? Math.max(baseTurbo, 0.088) : baseTurbo;
-    const turboFreq = nitroActive ? 2550 + rpmNorm * 1750 : 1600 + rpmNorm * 1900;
+    const spoolThresh = this.drivetrain === 'twin-turbo' ? 0.28 : 0.48;
+    const baseTurbo =
+      Math.max(0, (rpmNorm - spoolThresh) * throttle) * (this.drivetrain === 'twin-turbo' ? 0.072 : 0.045);
+    const turboAmt = nitroActive ? Math.max(baseTurbo, 0.095) : baseTurbo;
+    const turboFreq = nitroActive ? 2750 + rpmNorm * 1950 : 1750 + rpmNorm * 2200;
     this.turboOsc?.frequency.setTargetAtTime(turboFreq, now, 0.04);
     this.turboGain?.gain.setTargetAtTime(turboAmt, now, 0.05);
 
-    // Gravel skid
     this.skidGain?.gain.setTargetAtTime(Math.min(0.16, skidIntensity * 0.14), now, 0.04);
   }
 
-  public playBlowOff(): void {
-    if (!this.initialized || !this.ctx || !this.masterGain || !this.noiseBuf || this.muted) return;
+  public playBlowOff(flutter = false): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || !this.noiseBuf || this.muted) return;
     const now = this.ctx.currentTime;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuf;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.Q.value = 2.6;
-    filter.frequency.setValueAtTime(3800, now);
-    filter.frequency.exponentialRampToValueAtTime(1350, now + 0.22);
+    const bursts = flutter ? 3 : 1;
+    for (let b = 0; b < bursts; b++) {
+      const start = now + b * 0.068;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.value = flutter ? 3.8 : 2.6;
+      filter.frequency.setValueAtTime(4100 - b * 500, start);
+      filter.frequency.exponentialRampToValueAtTime(1200, start + (flutter ? 0.07 : 0.22));
 
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.19, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      const g = this.ctx.createGain();
+      const peak = flutter ? 0.17 * Math.pow(0.7, b) : 0.19;
+      g.gain.setValueAtTime(peak, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + (flutter ? 0.075 : 0.24));
 
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this.masterGain);
-    src.start(now);
-    src.stop(now + 0.25);
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(this.sfxGain);
+      src.start(start);
+      src.stop(start + (flutter ? 0.08 : 0.25));
+    }
   }
 
   public playCoin(): void {
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -205,13 +483,13 @@ export class ProceduralAudioEngine {
     g.gain.setValueAtTime(0.22, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     osc.connect(g);
-    g.connect(this.masterGain);
+    g.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.19);
   }
 
   public playFuel(): void {
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -221,13 +499,13 @@ export class ProceduralAudioEngine {
     g.gain.setValueAtTime(0.28, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
     osc.connect(g);
-    g.connect(this.masterGain);
+    g.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.3);
   }
 
   public playImpact(strength: number): void {
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
     const s = Math.max(0.15, Math.min(1, strength));
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
@@ -238,9 +516,73 @@ export class ProceduralAudioEngine {
     g.gain.setValueAtTime(0.32 * s, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
     osc.connect(g);
-    g.connect(this.masterGain);
+    g.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.17);
+  }
+
+  public playWashSpray(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || !this.noiseBuf || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 1.4;
+    filter.frequency.setValueAtTime(2800, now);
+    filter.frequency.exponentialRampToValueAtTime(4200, now + 0.35);
+    filter.frequency.exponentialRampToValueAtTime(1600, now + 0.78);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.01, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.82);
+  }
+
+  public playStuntBank(multiplier: number): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99];
+    const pitchBoost = 1 + Math.min(4, Math.max(0, multiplier - 1)) * 0.06;
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      const t0 = now + idx * 0.035;
+      osc.frequency.setValueAtTime(freq * pitchBoost, t0);
+      g.gain.setValueAtTime(0.14, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.24);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.25);
+    });
+  }
+
+  public playAchievementChime(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const chord = [587.33, 739.99, 880.0, 1174.66];
+    chord.forEach((freq, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      const t0 = now + idx * 0.055;
+      osc.frequency.setValueAtTime(freq, t0);
+      g.gain.setValueAtTime(0.16, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.42);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.44);
+    });
   }
 
   public dispose(): void {

@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CHUNK_WIDTH,
+  DEFAULT_SEED_CODE,
   generateChunkCollectibles,
+  getActiveTerrainSeedCode,
+  normalizeSeedCode,
   roadSurfaceY,
+  setActiveTerrainSeed,
   terrainHeightAt,
   terrainSlopeAt,
 } from './terrain';
@@ -32,6 +36,23 @@ import {
 } from './ghost';
 import { buildProTelemetryFrame, classifyWheelSurface } from './telemetry';
 import { REPLAY_CAPACITY, ReplayRingBuffer } from './replay';
+import {
+  DEFAULT_LIVERIES,
+  LiveryStore,
+  sanitizeLiveryData,
+} from './liveries';
+import { evaluateBridgeDeckAt, getBridgeSpanForChunk } from './props';
+import { VehicleId } from './types';
+import { createDefaultPostFxConfig, stepChromaticImpulse } from './postfx';
+import { WearSimulator } from './vehicleWear';
+import { ComboEngine } from './combos';
+import {
+  ACHIEVEMENT_DEFS,
+  ChallengeStore,
+  TOAST_DURATION_SEC,
+  computeMedalForTime,
+  sanitizeChallengeSave,
+} from './challenges';
 
 test('terrain height curve starts flat at spawn and maintains driveable slopes', () => {
   assert.equal(terrainHeightAt(0), 0);
@@ -58,7 +79,7 @@ test('collectibles generate fuel canisters at predictable intervals and coin arc
 });
 
 test('vehicle settles safely at spawn without input for 3 seconds', () => {
-  const phys = new VehiclePhysics('trophy');
+  const phys = new VehiclePhysics('baja-truck');
   for (let i = 0; i < 120 * 3; i++) {
     phys.step({ throttle: 0, brake: 0, lean: 0 }, [], FIXED_DT);
   }
@@ -69,7 +90,7 @@ test('vehicle settles safely at spawn without input for 3 seconds', () => {
 });
 
 test('6x6 crawler initializes 3 independent axles and climbs with throttle', () => {
-  const phys = new VehiclePhysics('crawler');
+  const phys = new VehiclePhysics('armored-6x6');
   assert.equal(phys.wheels.length, 3);
   for (let i = 0; i < 120 * 4; i++) {
     phys.step({ throttle: 1, brake: 0, lean: 0 }, [], FIXED_DT);
@@ -79,7 +100,7 @@ test('6x6 crawler initializes 3 independent axles and climbs with throttle', () 
 });
 
 test('collectible pickup awards coins and refills fuel', () => {
-  const phys = new VehiclePhysics('buggy');
+  const phys = new VehiclePhysics('rally-buggy');
   phys.fuel = 40;
   const items = [
     { id: 1, type: 'coin' as const, x: phys.x + 0.5, y: phys.y, collected: false },
@@ -93,7 +114,7 @@ test('collectible pickup awards coins and refills fuel', () => {
 });
 
 test('predictive autoplay AI navigates 30 seconds of hills and activates air/fuel/recovery states', () => {
-  const phys = new VehiclePhysics('trophy');
+  const phys = new VehiclePhysics('baja-truck');
   const ai = new PredictiveAutoplay();
   const seenStates = new Set<string>();
   const collectibles = [
@@ -116,7 +137,7 @@ test('predictive autoplay AI navigates 30 seconds of hills and activates air/fue
   assert.ok(seenStates.size >= 2, `Autoplay engaged multiple AI states: ${[...seenStates].join(', ')}`);
 
   // Verify AIR ALIGN triggers when airborne
-  const airPhys = new VehiclePhysics('buggy');
+  const airPhys = new VehiclePhysics('rally-buggy');
   airPhys.y = terrainHeightAt(40) + 6;
   airPhys.x = 40;
   airPhys.vx = 16;
@@ -130,7 +151,7 @@ test('predictive autoplay AI navigates 30 seconds of hills and activates air/fue
   assert.ok(airOut.input.lean < 0, 'AI applies nose-down torque to level pitch');
 
   // Verify FUEL TARGET triggers when fuel < 55% near fuel canister
-  const fuelPhys = new VehiclePhysics('trophy');
+  const fuelPhys = new VehiclePhysics('baja-truck');
   fuelPhys.x = 150;
   fuelPhys.vx = 18;
   fuelPhys.fuel = 35;
@@ -146,7 +167,7 @@ test('predictive autoplay AI navigates 30 seconds of hills and activates air/fue
 });
 
 test('autoplay detects hill stall over 2.5s window and triggers escalating RUN-UP BACKUP -> FULL SEND', () => {
-  const phys = new VehiclePhysics('trophy');
+  const phys = new VehiclePhysics('baja-truck');
   const ai = new PredictiveAutoplay();
   phys.x = 65;
   phys.y = terrainHeightAt(65) + 0.85;
@@ -187,7 +208,7 @@ test('autoplay detects hill stall over 2.5s window and triggers escalating RUN-U
 
 test('physics and autoplay recover cleanly from front nose-stand and rear tail-stand', () => {
   for (const startAngle of [-1.52, 1.52]) {
-    const phys = new VehiclePhysics('trophy');
+    const phys = new VehiclePhysics('baja-truck');
     const ai = new PredictiveAutoplay();
     phys.x = 2;
     phys.y = terrainHeightAt(2) + 2.15;
@@ -219,7 +240,7 @@ test('physics and autoplay recover cleanly from front nose-stand and rear tail-s
   }
 
   // Verify hard anti-freeze failsafe triggers clean wreck if pinned > 3.5s without moving
-  const pinnedPhys = new VehiclePhysics('buggy');
+  const pinnedPhys = new VehiclePhysics('rally-buggy');
   const pinnedAi = new PredictiveAutoplay();
   pinnedPhys.x = 10;
   pinnedPhys.y = terrainHeightAt(10) + 1.0;
@@ -265,10 +286,13 @@ test('photo mode camera height clamp prevents clipping below terrain mesh', () =
 });
 
 test('garage store handles corrupt fallback, upgrade purchases, multiplier scaling, and reset', () => {
-  const sanitized = sanitizeSaveData({ coins: -50, selectedVehicle: 'invalid', upgrades: { trophy: { engine: 99 } } }, 240);
-  assert.equal(sanitized.selectedVehicle, 'trophy');
+  const sanitized = sanitizeSaveData(
+    { coins: -50, selectedVehicle: 'invalid', upgrades: { 'baja-truck': { engine: 99 } } },
+    240
+  );
+  assert.equal(sanitized.selectedVehicle, 'baja-truck');
   assert.equal(sanitized.bestByBiome.alpine, 240);
-  assert.equal(sanitized.upgrades.trophy.engine, 5);
+  assert.equal(sanitized.upgrades['baja-truck'].engine, 5);
   assert.ok(sanitized.coins >= 150);
 
   const store = new GarageStore(sanitizeSaveData(null));
@@ -276,24 +300,24 @@ test('garage store handles corrupt fallback, upgrade purchases, multiplier scali
   const engineCost = getUpgradeCost('engine', 1);
   assert.ok(engineCost !== null && initialCoins >= engineCost);
 
-  const purchase = store.purchaseUpgrade('trophy', 'engine');
+  const purchase = store.purchaseUpgrade('baja-truck', 'engine');
   assert.equal(purchase.ok, true);
   assert.equal(purchase.newLevel, 2);
   assert.equal(store.getCoins(), initialCoins - engineCost);
 
   const multLv1 = computeUpgradeMultipliers({ engine: 1, suspension: 1, tires: 1, turbo: 1 });
-  const multLv2 = store.getMultipliers('trophy');
+  const multLv2 = store.getMultipliers('baja-truck');
   assert.ok(multLv2.torqueMult > multLv1.torqueMult);
   assert.ok(multLv2.maxSpeedMult > multLv1.maxSpeedMult);
 
   store.resetSave();
-  assert.equal(store.getVehicleUpgrades('trophy').engine, 1);
+  assert.equal(store.getVehicleUpgrades('baja-truck').engine, 1);
   assert.equal(store.getCoins(), initialCoins);
 });
 
 test('nitro boost increases speed, drains gauge, and autoplay engages nitro in RUNUP_CHARGE', () => {
-  const basePhys = new VehiclePhysics('trophy');
-  const nitroPhys = new VehiclePhysics('trophy');
+  const basePhys = new VehiclePhysics('baja-truck');
+  const nitroPhys = new VehiclePhysics('baja-truck');
   for (let i = 0; i < 120 * 2; i++) {
     basePhys.step({ throttle: 1, brake: 0, lean: 0, nitro: false }, [], FIXED_DT);
     nitroPhys.step({ throttle: 1, brake: 0, lean: 0, nitro: true }, [], FIXED_DT);
@@ -302,7 +326,7 @@ test('nitro boost increases speed, drains gauge, and autoplay engages nitro in R
   assert.ok(nitroPhys.getNitroNorm() < basePhys.getNitroNorm(), 'Nitro gauge drains while boosting');
 
   // Autoplay enters RUNUP_BACKUP then transitions to RUNUP_CHARGE and fires Nitro when nitro > 30%
-  const aiPhys = new VehiclePhysics('trophy');
+  const aiPhys = new VehiclePhysics('baja-truck');
   const ai = new PredictiveAutoplay();
   aiPhys.x = 65;
   aiPhys.y = terrainHeightAt(65) + 0.85;
@@ -332,7 +356,7 @@ test('nitro boost increases speed, drains gauge, and autoplay engages nitro in R
 test('time-of-day cycle, big-air slow-mo, and director camera clamp behave deterministically', () => {
   const golden = computeTimeOfDayLighting('alpine', 'golden', 0);
   const twilight = computeTimeOfDayLighting('alpine', 'twilight', 0);
-  const midnight = computeTimeOfDayLighting('glacial', 'midnight', 0);
+  const midnight = computeTimeOfDayLighting('aurora', 'midnight', 0);
 
   assert.equal(golden.label, 'Golden Hour');
   assert.equal(twilight.label, 'Twilight');
@@ -378,25 +402,25 @@ test('ghost storage enforces 50m threshold, record overwrite, quota pruning, and
   ];
 
   const gs = new GhostStorage(mockStorage);
-  assert.equal(gs.maybeSaveRun('alpine', 'trophy', 42, frames), false, 'Rejects run under 50m');
-  assert.equal(gs.maybeSaveRun('alpine', 'trophy', 88, frames), true, 'Saves run >= 50m');
-  assert.equal(gs.maybeSaveRun('alpine', 'trophy', 75, frames), false, 'Does not overwrite better record');
-  assert.equal(gs.maybeSaveRun('alpine', 'trophy', 120, frames), true, 'Overwrites with new personal best');
+  assert.equal(gs.maybeSaveRun('alpine', 'baja-truck', 42, frames), false, 'Rejects run under 50m');
+  assert.equal(gs.maybeSaveRun('alpine', 'baja-truck', 88, frames), true, 'Saves run >= 50m');
+  assert.equal(gs.maybeSaveRun('alpine', 'baja-truck', 75, frames), false, 'Does not overwrite better record');
+  assert.equal(gs.maybeSaveRun('alpine', 'baja-truck', 120, frames), true, 'Overwrites with new personal best');
 
   // Verify QuotaExceededError prunes oldest biome and preserves newly saved biome
-  gs.maybeSaveRun('volcanic', 'buggy', 95, frames);
+  gs.maybeSaveRun('volcanic', 'rally-buggy', 95, frames);
   const alpineRec = gs.getGhost('alpine');
   if (alpineRec) alpineRec.savedAt = 1000;
   const volcRec = gs.getGhost('volcanic');
   if (volcRec) volcRec.savedAt = 2000;
 
   throwNextSet = true;
-  assert.equal(gs.maybeSaveRun('glacial', 'crawler', 140, frames), true);
+  assert.equal(gs.maybeSaveRun('aurora', 'armored-6x6', 140, frames), true);
   assert.equal(gs.getGhost('alpine'), null, 'Oldest biome pruned on quota error');
-  assert.ok(gs.getGhost('glacial') !== null, 'Newly saved biome preserved');
+  assert.ok(gs.getGhost('aurora') !== null, 'Newly saved biome preserved');
 
   // Verify compact encode/decode round-trip
-  const decoded = decodeGhostRecord(encodeGhostRecord(gs.getGhost('glacial')!));
+  const decoded = decodeGhostRecord(encodeGhostRecord(gs.getGhost('aurora')!));
   assert.ok(decoded !== null);
   assert.equal(decoded.bestDistance, 140);
   assert.ok(Math.abs(decoded.frames[1].x - 10) < 0.02);
@@ -416,7 +440,7 @@ test('ghost storage enforces 50m threshold, record overwrite, quota pruning, and
 test('pro telemetry builds 2-axle and 3-axle snapshots with surface tags and 8 look-ahead samples', () => {
   const ai = new PredictiveAutoplay();
 
-  const trophyPhys = new VehiclePhysics('trophy');
+  const trophyPhys = new VehiclePhysics('baja-truck');
   trophyPhys.step({ throttle: 1, brake: 0, lean: 0, nitro: true }, [], FIXED_DT);
   const fuelNear = [{ id: 1, type: 'fuel' as const, x: trophyPhys.x + 14, y: 2, collected: false }];
   const trophyFrame = buildProTelemetryFrame(
@@ -432,8 +456,8 @@ test('pro telemetry builds 2-axle and 3-axle snapshots with surface tags and 8 l
   assert.equal(trophyFrame.upcomingFuels.length, 1);
   assert.equal(trophyFrame.aiState, 'FULL SEND');
 
-  const crawlerPhys = new VehiclePhysics('crawler');
-  const crawlerFrame = buildProTelemetryFrame(crawlerPhys, ai, 'MANUAL', 'glacial', true, []);
+  const crawlerPhys = new VehiclePhysics('armored-6x6');
+  const crawlerFrame = buildProTelemetryFrame(crawlerPhys, ai, 'MANUAL', 'aurora', true, []);
   assert.equal(crawlerFrame.axles.length, 3);
   assert.deepEqual(
     crawlerFrame.axles.map((a) => a.id),
@@ -446,7 +470,7 @@ test('pro telemetry builds 2-axle and 3-axle snapshots with surface tags and 8 l
   const spans = [...getWetPatchSpansForChunk(0), ...getWetPatchSpansForChunk(1)];
   if (spans.length > 0) {
     assert.equal(classifyWheelSurface(true, spans[0].centerX, 'alpine', true), 'WET');
-    assert.equal(classifyWheelSurface(true, spans[0].centerX, 'glacial', true), 'ICE');
+    assert.equal(classifyWheelSurface(true, spans[0].centerX, 'aurora', true), 'ICE');
   }
 });
 
@@ -490,4 +514,302 @@ test('replay ring buffer clamps early runs, wraps at 600 frames, and interpolate
   assert.ok(Math.abs(out.chassisX - 659) < 0.5, 'Latest retained frame is 659');
 });
 
+test('lossless save migration maps glacial->aurora and trophy/buggy/crawler->new canonical IDs', () => {
+  const migratedSave = sanitizeSaveData({
+    coins: 900,
+    selectedVehicle: 'crawler',
+    bestByBiome: { alpine: 120, volcanic: 200, glacial: 345 },
+    upgrades: {
+      trophy: { engine: 3, suspension: 2, tires: 4, turbo: 1 },
+      buggy: { engine: 4, suspension: 3, tires: 2, turbo: 5 },
+      crawler: { engine: 5, suspension: 4, tires: 3, turbo: 2 },
+    },
+  });
+  assert.equal(migratedSave.selectedVehicle, 'armored-6x6');
+  assert.equal(migratedSave.bestByBiome.aurora, 345);
+  assert.equal(migratedSave.bestByBiome['cyber-canyon'], 0);
+  assert.equal(migratedSave.bestByBiome.monsoon, 0);
+  assert.equal(migratedSave.upgrades['baja-truck'].engine, 3);
+  assert.equal(migratedSave.upgrades['rally-buggy'].turbo, 5);
+  assert.equal(migratedSave.upgrades['armored-6x6'].engine, 5);
 
+  const rawLegacyGhost = {
+    b: 'glacial',
+    v: 'buggy',
+    d: 310,
+    dur: 15,
+    s: 123456,
+    wc: 2,
+    q: [
+      0, 0, 100, 0, 0, 0, 0, 0,
+      5, 500, 120, 20, 100, 0, 10, 10,
+    ],
+  };
+  const decodedLegacyGhost = decodeGhostRecord(rawLegacyGhost);
+  assert.ok(decodedLegacyGhost !== null);
+  assert.equal(decodedLegacyGhost.biomeId, 'aurora');
+  assert.equal(decodedLegacyGhost.vehicleId, 'rally-buggy');
+});
+
+test('LiveryStore sanitizes invalid fields, updates liveries, and resets per vehicle', () => {
+  const sanitized = sanitizeLiveryData({
+    vehicles: {
+      'cyber-rover': {
+        bodyColor: 'not-a-hex',
+        paintFinish: 'invalid-finish',
+        rimFinish: 'neon-trim',
+        headlightTint: 'neon-violet',
+        underglowEnabled: true,
+        underglowColor: '#c084fc',
+      },
+    },
+  });
+  assert.equal(sanitized.vehicles['cyber-rover'].bodyColor, DEFAULT_LIVERIES['cyber-rover'].bodyColor);
+  assert.equal(sanitized.vehicles['cyber-rover'].paintFinish, DEFAULT_LIVERIES['cyber-rover'].paintFinish);
+  assert.equal(sanitized.vehicles['cyber-rover'].rimFinish, 'neon-trim');
+  assert.equal(sanitized.vehicles['cyber-rover'].headlightTint, 'neon-violet');
+
+  const store = new LiveryStore();
+  store.updateLivery('cyber-rover', {
+    bodyColor: '#10b981',
+    paintFinish: 'anodized-chrome',
+    underglowEnabled: true,
+    underglowColor: '#22d3ee',
+  });
+  const updated = store.getLivery('cyber-rover');
+  assert.equal(updated.bodyColor, '#10b981');
+  assert.equal(updated.paintFinish, 'anodized-chrome');
+
+  const reset = store.resetVehicleLivery('cyber-rover');
+  assert.deepEqual(reset, DEFAULT_LIVERIES['cyber-rover']);
+});
+
+test('cyber-canyon and monsoon time-of-day lighting and bridge deck math behave deterministically', () => {
+  const cyber = computeTimeOfDayLighting('cyber-canyon', 'twilight', 0);
+  const monsoon = computeTimeOfDayLighting('monsoon', 'dawn', 0);
+  assert.ok(cyber.nightFactor > 0.35);
+  assert.ok(monsoon.fogDensity > 0);
+
+  let foundBridge = null;
+  for (let c = 1; c < 12; c++) {
+    const span = getBridgeSpanForChunk(c);
+    if (span) {
+      foundBridge = span;
+      break;
+    }
+  }
+  assert.ok(foundBridge !== null, 'Deterministic bridge span spawns in mild chunk');
+  const midX = (foundBridge.startX + foundBridge.endX) * 0.5;
+  const evalMid = evaluateBridgeDeckAt(foundBridge, midX);
+  assert.equal(evalMid.onBridge, true);
+  assert.ok(evalMid.deckY > terrainHeightAt(midX));
+});
+
+test('cyber-rover EV torque, sand-rail twin-turbo heat, and all 5 vehicles survive 25s autoplay', () => {
+  // EV delivers stronger immediate launch velocity in first 0.6s than combustion rally-buggy
+  const evPhys = new VehiclePhysics('cyber-rover');
+  for (let i = 0; i < 72; i++) {
+    evPhys.step({ throttle: 1, brake: 0, lean: 0 }, [], FIXED_DT);
+  }
+  assert.ok(evPhys.vx > 6.5, `EV launches hard (${evPhys.vx.toFixed(1)} m/s in 0.6s)`);
+
+  // Twin-turbo Sand Rail spools turboHeat under sustained throttle + nitro
+  const railPhys = new VehiclePhysics('sand-rail');
+  for (let i = 0; i < 120 * 2.5; i++) {
+    railPhys.step({ throttle: 1, brake: 0, lean: 0, nitro: true }, [], FIXED_DT);
+  }
+  assert.ok(railPhys.turboHeat > 0.35, `Sand Rail turboHeat builds (${railPhys.turboHeat.toFixed(2)})`);
+  assert.ok(railPhys.turboBoostLevel > 0.4, 'Twin turbo spools cleanly');
+
+  // Verify all 5 vehicles survive 25s of Autoplay hills without backflipping or getting stuck
+  const allVehicles: VehicleId[] = [
+    'baja-truck',
+    'rally-buggy',
+    'armored-6x6',
+    'cyber-rover',
+    'sand-rail',
+  ];
+  const collectibles = [
+    ...generateChunkCollectibles(0),
+    ...generateChunkCollectibles(1),
+    ...generateChunkCollectibles(2),
+    ...generateChunkCollectibles(3),
+    ...generateChunkCollectibles(4),
+  ];
+
+  for (const vid of allVehicles) {
+    const phys = new VehiclePhysics(vid);
+    const ai = new PredictiveAutoplay();
+    for (let i = 0; i < 120 * 25; i++) {
+      const out = ai.compute(phys, collectibles, FIXED_DT);
+      phys.step(out.input, collectibles, FIXED_DT);
+      if (phys.wrecked) break;
+    }
+    assert.equal(phys.wrecked, false, `${vid} should survive 25s autoplay without wrecking`);
+    assert.ok(phys.distance > 120, `${vid} drove ${phys.distance.toFixed(1)}m in 25s`);
+  }
+});
+
+test('pro telemetry and ghost roundtrip work for cyber-rover/sand-rail and cyber-canyon/monsoon', () => {
+  const ai = new PredictiveAutoplay();
+  const railPhys = new VehiclePhysics('sand-rail');
+  railPhys.step({ throttle: 1, brake: 0, lean: 0, nitro: true }, [], FIXED_DT);
+  const frame = buildProTelemetryFrame(railPhys, ai, 'BRIDGE CROSS', 'monsoon', true, []);
+  assert.equal(frame.axles.length, 2);
+  assert.equal(frame.aiState, 'BRIDGE CROSS');
+
+  const mem = new Map<string, string>();
+  const gs = new GhostStorage({
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => mem.set(k, v),
+  });
+  const ghostFrames: GhostFrame[] = [
+    { t: 0, x: 0, y: 1, rot: 0, wheelOffsets: [0.1, 0.2], wheelSpin: 0, boost: false },
+    { t: 0.05, x: 8, y: 1.5, rot: 0.15, wheelOffsets: [0.2, 0.3], wheelSpin: 2.0, boost: true },
+  ];
+  assert.equal(gs.maybeSaveRun('cyber-canyon', 'cyber-rover', 180, ghostFrames), true);
+  assert.equal(gs.maybeSaveRun('monsoon', 'sand-rail', 210, ghostFrames), true);
+  assert.equal(gs.getGhost('cyber-canyon')?.vehicleId, 'cyber-rover');
+  assert.equal(gs.getGhost('monsoon')?.vehicleId, 'sand-rail');
+});
+
+test('seeded PRNG determinism, normalizeSeedCode, and Eco-Fuel fuel spacing work cleanly', () => {
+  assert.equal(normalizeSeedCode('apex2026'), 'APEX-2026');
+  assert.equal(normalizeSeedCode('rdge2026'), 'RDGE-2026');
+  assert.equal(normalizeSeedCode(''), DEFAULT_SEED_CODE);
+
+  setActiveTerrainSeed('RIDGE-2026');
+  const hA1 = terrainHeightAt(140);
+  const cA1 = generateChunkCollectibles(2, 1.0);
+  const hA2 = terrainHeightAt(140);
+  assert.equal(hA1, hA2, 'Same seed produces bit-identical height');
+
+  setActiveTerrainSeed('MOUNTAIN-77');
+  const hB = terrainHeightAt(140);
+  assert.notEqual(hA1, hB, 'Different seeds produce distinct elevation profiles');
+
+  // Verify Eco-Fuel spacing reduces fuel density vs standard spacing
+  let stdFuels = 0;
+  let ecoFuels = 0;
+  for (let c = 1; c < 12; c++) {
+    stdFuels += generateChunkCollectibles(c, 1.0).filter((x) => x.type === 'fuel').length;
+    ecoFuels += generateChunkCollectibles(c, 1.35).filter((x) => x.type === 'fuel').length;
+  }
+  assert.ok(ecoFuels < stdFuels, `Eco fuel count (${ecoFuels}) < standard (${stdFuels})`);
+
+  // Restore default seed for deterministic state
+  setActiveTerrainSeed(DEFAULT_SEED_CODE);
+  assert.equal(getActiveTerrainSeedCode(), DEFAULT_SEED_CODE);
+  void cA1;
+});
+
+test('PostFX chromatic impulse stays zero at rest, pulses on impact, and WearSimulator washes cleanly', () => {
+  const cfg = createDefaultPostFxConfig('ultra');
+  assert.equal(cfg.casEnabled, true);
+  assert.equal(cfg.casStrength, 0.38);
+
+  const state = { strength: 0, decayRate: 0.01 };
+  assert.equal(stepChromaticImpulse(state, 1 / 60, false, 1.0), 0, 'Zero CA at rest');
+  assert.ok(stepChromaticImpulse(state, 1 / 60, true, 1.0) > 0.001, 'Subtle CA floor during Nitro');
+
+  state.strength = 0.003;
+  state.decayRate = 0.003 / 0.25;
+  stepChromaticImpulse(state, 0.26, false, 1.0);
+  assert.equal(state.strength, 0, 'Impulse decays cleanly back to 0');
+
+  // WearSimulator accumulation, puddle rinse, and 0.8s wash
+  const wear = new WearSimulator('monsoon');
+  for (let i = 0; i < 120; i++) {
+    wear.step(0.1, 18, 0.45, 2, 0);
+  }
+  const builtWear = wear.wearLevel;
+  assert.ok(builtWear > 0.25, `Wear accumulated (${builtWear.toFixed(2)})`);
+
+  const rinse = wear.step(0.05, 14, 0.2, 2, 0.8);
+  assert.equal(rinse.justRinsedPuddle, true);
+  assert.ok(rinse.wearLevel < builtWear, 'Puddle entry rinses off surface dirt');
+  assert.ok(rinse.wetnessLevel > 0.1, 'Puddle raises glossy wetness');
+
+  assert.equal(wear.triggerWash(), true);
+  for (let i = 0; i < 10; i++) {
+    wear.step(0.1, 0, 0, 0, 0);
+  }
+  assert.equal(wear.wearLevel, 0, '0.8s Garage wash clears all mud');
+});
+
+test('ComboEngine chains all 7 stunts, banks coins at 5.5s, and forfeits on wreck', () => {
+  const combo = new ComboEngine();
+  combo.triggerStunt('BIG_AIR', 1.0);
+  combo.triggerStunt('FRONT_FLIP', 1.5);
+  combo.triggerStunt('BACK_FLIP', 2.0);
+  combo.triggerStunt('PERFECT_TOUCHDOWN', 2.5);
+  combo.triggerStunt('BRIDGE_FLYER', 3.0);
+  combo.triggerStunt('WRECKING_BALL', 3.5);
+  const cc = combo.checkCloseCall(0.2, 0.92, 0, 2, false, 3.6);
+  assert.equal(cc.triggered, false);
+  const ccRecover = combo.checkCloseCall(0.05, 0.12, 2, 2, false, 4.0);
+  assert.equal(ccRecover.triggered, true, 'CLOSE_CALL triggers when recovering upright after steep danger pitch');
+
+  const st = combo.getState();
+  assert.equal(st.active, true);
+  assert.equal(st.multiplier, 5, 'Multiplier caps cleanly at x5');
+  assert.equal(st.chainCount, 7);
+
+  // Step 5.6s to trigger bank payout
+  const banked = combo.step(5.6, false);
+  assert.ok(banked !== null && banked.coinsAwarded > 300, 'Banks multiplied coins when window expires');
+  assert.equal(combo.getState().active, false);
+
+  // Wreck forfeits active combo
+  combo.triggerStunt('BIG_AIR', 10.0);
+  const shattered = combo.step(0.1, true);
+  assert.equal(shattered, null);
+  assert.equal(combo.getState().active, false);
+  assert.equal(combo.getState().lastBankBanner, 'COMBO SHATTERED!');
+});
+
+test('ChallengeStore handles Sprint medals, Eco-Fuel, all 12 achievements, toasts, and corrupt save fallback', () => {
+  const clean = sanitizeChallengeSave({
+    seedCode: 'bad!@#123',
+    lastMode: 'bogus',
+    visitedBiomes: ['alpine', 'fake-biome', 'monsoon'],
+    totalPropsShattered: -9,
+  });
+  assert.equal(clean.lastMode, 'endless');
+  assert.deepEqual(clean.visitedBiomes, ['alpine', 'monsoon']);
+  assert.equal(clean.totalPropsShattered, 0);
+
+  assert.equal(computeMedalForTime('alpine', 43), 'platinum');
+  assert.equal(computeMedalForTime('alpine', 50), 'gold');
+  assert.equal(computeMedalForTime('alpine', 65), 'silver');
+  assert.equal(computeMedalForTime('alpine', 80), 'bronze');
+
+  const store = new ChallengeStore();
+  store.data = sanitizeChallengeSave(null);
+
+  store.reportDistance(1600);
+  store.reportAirTime(2.5);
+  store.reportFlips(10);
+  store.reportPerfectTouchdown();
+  store.reportBridgeCrossed();
+  store.reportBridgeCrossed();
+  store.reportBridgeCrossed();
+  store.reportPropsShattered(15);
+  store.recordSprintGate(1000, 44.2, 'alpine', 'baja-truck', 'APEX-2026');
+  store.reportBiomeVisited('volcanic');
+  store.reportBiomeVisited('aurora');
+  store.reportBiomeVisited('cyber-canyon');
+  store.reportBiomeVisited('monsoon');
+  store.reportMaxedStat();
+  store.reportPhotoCaptured();
+
+  assert.equal(ACHIEVEMENT_DEFS.length, 12);
+  assert.equal(store.getUnlockedCount(), 12, 'All 12 achievements unlock properly');
+  assert.ok(store.getActiveToast() !== null, 'Toast banner queued sequentially');
+
+  // Drain toast queue
+  for (let i = 0; i < 15; i++) {
+    store.stepToasts(TOAST_DURATION_SEC + 0.1);
+  }
+  assert.equal(store.getActiveToast(), null, 'Sequential toast queue drains cleanly');
+});

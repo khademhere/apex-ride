@@ -10,6 +10,17 @@ import {
 } from './types';
 import { DEFAULT_UPGRADE_MULTIPLIERS } from './garage';
 import { terrainHeightAt, terrainSlopeAt } from './terrain';
+import { PROP_CHUNK_WIDTH, evaluateBridgeDeckAt, getBridgeSpanForChunk } from './props';
+
+function surfaceHeightAndSlope(x: number): { y: number; slope: number } {
+  const cIdx = Math.floor(x / PROP_CHUNK_WIDTH);
+  const span = getBridgeSpanForChunk(cIdx);
+  if (span && x >= span.startX && x <= span.endX) {
+    const d = evaluateBridgeDeckAt(span, x);
+    return { y: d.deckY, slope: d.slope };
+  }
+  return { y: terrainHeightAt(x), slope: terrainSlopeAt(x) };
+}
 
 export const FIXED_DT = 1 / 120;
 const GRAVITY = 16.8;
@@ -29,6 +40,11 @@ export interface PhysicsStepEvents {
   landingImpact: number;
   roofScrape: number;
   comboText: string | null;
+  airLanded: boolean;
+  landedAirTime: number;
+  landedRelPitch: number;
+  flipsLanded: number;
+  flipDir: -1 | 0 | 1;
 }
 
 export class VehiclePhysics {
@@ -46,6 +62,8 @@ export class VehiclePhysics {
 
   public rpm = 1150;
   public fuel = 100;
+  public ecoFuelMode = false;
+  public fuelBurnedTotalPct = 0;
   public nitro = 65;
   public nitroCapacity = 100;
   public nitroActive = false;
@@ -71,6 +89,8 @@ export class VehiclePhysics {
   public lastLongG = 0;
   public lastVertG = 1;
   public lastTorquePct = 0;
+  public turboHeat = 0;
+  public turboBoostLevel = 0;
 
   private airAccumAngle = 0;
   private roofUpsideDownTimer = 0;
@@ -87,6 +107,19 @@ export class VehiclePhysics {
 
   public getEffectiveFuelCapacity(): number {
     return this.spec.fuelCapacity * this.upgrades.fuelCapMult;
+  }
+
+  public setEcoFuelMode(enabled: boolean): void {
+    this.ecoFuelMode = enabled;
+  }
+
+  public refillCheckpointFuel(): number {
+    const cap = this.getEffectiveFuelCapacity();
+    const pct = this.ecoFuelMode ? 0.05 : 0.15;
+    const prev = this.fuel;
+    this.fuel = Math.min(cap, this.fuel + cap * pct);
+    return Math.round(pct * 100);
+    void prev;
   }
 
   public getNitroNorm(): number {
@@ -122,6 +155,7 @@ export class VehiclePhysics {
 
     this.rpm = 1150;
     this.fuel = this.getEffectiveFuelCapacity();
+    this.fuelBurnedTotalPct = 0;
     this.nitroCapacity = 100 * this.upgrades.nitroCapMult;
     this.nitro = this.nitroCapacity * 0.65;
     this.nitroActive = false;
@@ -165,6 +199,8 @@ export class VehiclePhysics {
     this.lastLongG = 0;
     this.lastVertG = 1;
     this.lastTorquePct = 0;
+    this.turboHeat = 0;
+    this.turboBoostLevel = 0;
   }
 
   public switchVehicleKeepRun(vehicleId: VehicleId, upgrades: UpgradeMultipliers = this.upgrades): void {
@@ -197,6 +233,8 @@ export class VehiclePhysics {
     this.groundedWheelCount = 0;
     this.chassisContactActive = false;
     this.isTippedOnEnd = false;
+    this.turboHeat = 0;
+    this.turboBoostLevel = 0;
   }
 
   public triggerWreck(): void {
@@ -215,6 +253,11 @@ export class VehiclePhysics {
       landingImpact: 0,
       roofScrape: 0,
       comboText: null,
+      airLanded: false,
+      landedAirTime: 0,
+      landedRelPitch: 0,
+      flipsLanded: 0,
+      flipDir: 0,
     };
 
     this.prevX = this.x;
@@ -238,9 +281,13 @@ export class VehiclePhysics {
     const wantsNitro = Boolean(input.nitro) && hasFuel && this.nitro > 0.5;
     this.nitroActive = wantsNitro;
 
-    // Consume fuel smoothly
-    const burn = (this.spec.fuelBurnIdle + effThrottle * this.spec.fuelBurnThrottle) * dt;
+    // Consume fuel smoothly (+2.2%/s extra fuel burn on Nitro in Eco-Fuel mode)
+    const cap = Math.max(1, this.getEffectiveFuelCapacity());
+    const nitroFuelPenalty = this.ecoFuelMode && wantsNitro ? (cap * 0.022) * dt : 0;
+    const burn = (this.spec.fuelBurnIdle + effThrottle * this.spec.fuelBurnThrottle) * dt + nitroFuelPenalty;
+    const actualBurn = Math.min(this.fuel, burn);
     this.fuel = Math.max(0, this.fuel - burn);
+    this.fuelBurnedTotalPct += (actualBurn / cap) * 100;
 
     const cosA = Math.cos(this.angle);
     const sinA = Math.sin(this.angle);
@@ -289,8 +336,9 @@ export class VehiclePhysics {
       const fullHubX = mountWX - upX * w.spec.restLength;
       const fullHubY = mountWY - upY * w.spec.restLength;
 
-      const groundY = terrainHeightAt(fullHubX);
-      const slope = terrainSlopeAt(fullHubX);
+      const surf = surfaceHeightAndSlope(fullHubX);
+      const groundY = surf.y;
+      const slope = surf.slope;
       const invNorm = 1 / Math.sqrt(slope * slope + 1);
       const normX = -slope * invNorm;
       const normY = invNorm;
@@ -350,7 +398,24 @@ export class VehiclePhysics {
         const effMaxSpeed = this.spec.maxSpeed * this.upgrades.maxSpeedMult;
         const effEngineTorque = this.spec.engineTorque * this.upgrades.torqueMult;
         const speedRatio = Math.max(0, Math.min(1, Math.abs(vLong) / effMaxSpeed));
-        const torqueMult = speedRatio < 0.75 ? 1.0 : Math.max(0.15, 1.0 - (speedRatio - 0.75) * 3.2);
+
+        let torqueMult = 1.0;
+        if (this.spec.drivetrain === 'ev') {
+          // Flat 95% peak torque from 0 RPM across most of the speed range
+          torqueMult =
+            speedRatio < 0.78 ? 0.95 : Math.max(0.22, 0.95 - (speedRatio - 0.78) * 3.1);
+        } else if (this.spec.drivetrain === 'twin-turbo') {
+          // Smooth off-boost torque low down, explosive mid-to-high RPM turbo surge
+          const spool = wantsNitro
+            ? 1.0
+            : Math.max(0, Math.min(1, (speedRatio - 0.14) / 0.28));
+          const baseCurve =
+            speedRatio < 0.8 ? 0.84 + spool * 0.4 : Math.max(0.24, 1.24 - (speedRatio - 0.8) * 4.2);
+          torqueMult = baseCurve;
+        } else {
+          torqueMult =
+            speedRatio < 0.75 ? 1.0 : Math.max(0.15, 1.0 - (speedRatio - 0.75) * 3.2);
+        }
 
         if (w.spec.driven && effThrottle > 0) {
           driveForce += (effThrottle * effEngineTorque * torqueMult) / drivenCount;
@@ -358,6 +423,10 @@ export class VehiclePhysics {
         if (brake > 0) {
           if (vLong > 0.6) {
             driveForce -= (brake * this.spec.brakeTorque) / this.wheels.length;
+            if (this.spec.drivetrain === 'ev' && hasFuel) {
+              // Smooth EV regenerative braking trickle
+              this.fuel = Math.min(this.getEffectiveFuelCapacity(), this.fuel + 0.35 * brake * dt);
+            }
           } else {
             driveForce -= (brake * effEngineTorque * 0.58) / drivenCount;
           }
@@ -430,11 +499,18 @@ export class VehiclePhysics {
       torque += pitchControl * this.spec.airPitchTorque;
       torque -= this.angularVel * 0.65;
     } else {
+      if (!this.wasGrounded && this.airTime > 0.25) {
+        events.airLanded = true;
+        events.landedAirTime = this.airTime;
+        events.landedRelPitch = relPitchPre;
+      }
       if (!this.wasGrounded && this.airTime > 0.75) {
         const fullFlips = Math.floor((Math.abs(this.airAccumAngle) + 0.55) / (Math.PI * 2));
         if (fullFlips >= 1) {
           this.flips += fullFlips;
           const dir = this.airAccumAngle > 0 ? 'BACKFLIP' : 'FRONTFLIP';
+          events.flipsLanded = fullFlips;
+          events.flipDir = this.airAccumAngle > 0 ? -1 : 1;
           events.comboText =
             fullFlips > 1 ? `${fullFlips}× ${dir}! +${fullFlips * 100}` : `${dir}! +100`;
           this.coins += fullFlips * 100;
@@ -590,15 +666,37 @@ export class VehiclePhysics {
 
     const effMaxSpeed = this.spec.maxSpeed * this.upgrades.maxSpeedMult;
     const wheelSpeed = Math.abs(this.vx) / effMaxSpeed;
-    const gearWave = (wheelSpeed * 4.5) % 1;
+    const gearWave = this.spec.drivetrain === 'ev' ? 0 : (wheelSpeed * 4.5) % 1;
     const targetRpm =
-      1150 +
-      effThrottle * 2400 +
-      (wantsNitro ? 1350 : 0) +
-      Math.min(1, wheelSpeed * 1.15) * 3200 +
-      gearWave * 950 +
-      (totalSkid > 0.4 ? 850 : 0);
+      this.spec.drivetrain === 'ev'
+        ? 1200 + Math.min(1, wheelSpeed * 1.1) * 5800 + effThrottle * 800 + (wantsNitro ? 900 : 0)
+        : 1150 +
+          effThrottle * 2400 +
+          (wantsNitro ? 1350 : 0) +
+          Math.min(1, wheelSpeed * 1.15) * 3200 +
+          gearWave * 950 +
+          (totalSkid > 0.4 ? 850 : 0);
     this.rpm += (Math.min(8200, targetRpm) - this.rpm) * Math.min(1, dt * 10);
+
+    // Track twin-turbo boost & header heat (cools gradually on lift)
+    const boostTarget =
+      this.spec.drivetrain === 'twin-turbo'
+        ? wantsNitro
+          ? 1.0
+          : effThrottle > 0.55 && this.rpm > 3500
+            ? Math.min(1, ((this.rpm - 3500) / 4000) * effThrottle)
+            : 0
+        : wantsNitro
+          ? 0.9
+          : 0;
+    this.turboBoostLevel += (boostTarget - this.turboBoostLevel) * Math.min(1, dt * 6);
+    const heatTarget = wantsNitro
+      ? 1.0
+      : this.spec.drivetrain === 'twin-turbo' && effThrottle > 0.72 && this.rpm > 4200
+        ? 0.78
+        : 0;
+    const heatRate = heatTarget > this.turboHeat ? 0.55 : 0.28;
+    this.turboHeat += (heatTarget - this.turboHeat) * Math.min(1, dt * heatRate);
 
     // Collectible collision
     const pickupRadiusSq = 2.05 * 2.05;

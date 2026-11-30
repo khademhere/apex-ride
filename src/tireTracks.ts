@@ -113,7 +113,7 @@ export class TireTrackSystem {
 
     let emCanvas: HTMLCanvasElement | null = null;
     let eCtx: CanvasRenderingContext2D | null = null;
-    if (biomeId === 'volcanic') {
+    if (biomeId === 'volcanic' || biomeId === 'cyber-canyon') {
       emCanvas = document.createElement('canvas');
       emCanvas.width = S;
       emCanvas.height = S;
@@ -138,6 +138,19 @@ export class TireTrackSystem {
       bgGrad.addColorStop(0.5, 'rgba(6, 5, 6, 0.95)');
       bgGrad.addColorStop(0.86, 'rgba(14, 11, 13, 0.86)');
       bgGrad.addColorStop(1.0, 'rgba(10, 8, 9, 0.0)');
+    } else if (biomeId === 'cyber-canyon') {
+      bgGrad.addColorStop(0.0, 'rgba(142, 62, 40, 0.0)');
+      bgGrad.addColorStop(0.14, 'rgba(165, 86, 62, 0.78)');
+      bgGrad.addColorStop(0.32, 'rgba(20, 18, 36, 0.92)');
+      bgGrad.addColorStop(0.68, 'rgba(20, 18, 36, 0.92)');
+      bgGrad.addColorStop(0.86, 'rgba(165, 86, 62, 0.78)');
+      bgGrad.addColorStop(1.0, 'rgba(142, 62, 40, 0.0)');
+    } else if (biomeId === 'monsoon') {
+      bgGrad.addColorStop(0.0, 'rgba(26, 38, 28, 0.0)');
+      bgGrad.addColorStop(0.14, 'rgba(28, 42, 30, 0.88)');
+      bgGrad.addColorStop(0.5, 'rgba(12, 20, 14, 0.96)');
+      bgGrad.addColorStop(0.86, 'rgba(28, 42, 30, 0.88)');
+      bgGrad.addColorStop(1.0, 'rgba(26, 38, 28, 0.0)');
     } else {
       bgGrad.addColorStop(0.0, 'rgba(95, 145, 190, 0.0)');
       bgGrad.addColorStop(0.14, 'rgba(175, 218, 250, 0.72)');
@@ -160,7 +173,7 @@ export class TireTrackSystem {
         if (biomeId === 'alpine') {
           ctx.fillStyle = 'rgba(10, 6, 3, 0.92)';
           ctx.fillRect(-17, -26, 30, 52);
-          ctx.fillStyle = 'rgba(98, 68, 44, 0.55)'; // mud rim highlight
+          ctx.fillStyle = 'rgba(98, 68, 44, 0.55)';
           ctx.fillRect(11, -26, 6, 52);
         } else if (biomeId === 'volcanic') {
           ctx.fillStyle = 'rgba(3, 2, 4, 0.95)';
@@ -175,10 +188,28 @@ export class TireTrackSystem {
             eCtx.fillRect(-6, -12, 7, 22);
             eCtx.restore();
           }
+        } else if (biomeId === 'cyber-canyon') {
+          ctx.fillStyle = 'rgba(14, 12, 26, 0.94)';
+          ctx.fillRect(-17, -26, 30, 52);
+          ctx.fillStyle = 'rgba(196, 98, 62, 0.65)';
+          ctx.fillRect(11, -26, 6, 52);
+          if (eCtx && r % 2 === 0) {
+            eCtx.save();
+            eCtx.translate(cx, S * 0.5 + side * (S * 0.21));
+            eCtx.rotate(side * 0.42);
+            eCtx.fillStyle = 'rgba(165, 102, 139, 0.6)';
+            eCtx.fillRect(-4, -14, 5, 24);
+            eCtx.restore();
+          }
+        } else if (biomeId === 'monsoon') {
+          ctx.fillStyle = 'rgba(8, 14, 10, 0.95)';
+          ctx.fillRect(-17, -26, 30, 52);
+          ctx.fillStyle = 'rgba(64, 118, 86, 0.62)';
+          ctx.fillRect(11, -26, 6, 52);
         } else {
           ctx.fillStyle = 'rgba(38, 82, 128, 0.92)';
           ctx.fillRect(-17, -26, 30, 52);
-          ctx.fillStyle = 'rgba(235, 248, 255, 0.85)'; // crisp snow rim highlight
+          ctx.fillStyle = 'rgba(235, 248, 255, 0.85)';
           ctx.fillRect(11, -26, 6, 52);
         }
         ctx.restore();
@@ -187,7 +218,11 @@ export class TireTrackSystem {
 
     // Center tread rib line
     ctx.fillStyle =
-      biomeId === 'glacial' ? 'rgba(225, 244, 255, 0.65)' : 'rgba(12, 8, 5, 0.72)';
+      biomeId === 'aurora'
+        ? 'rgba(225, 244, 255, 0.65)'
+        : biomeId === 'cyber-canyon'
+          ? 'rgba(165, 102, 139, 0.45)'
+          : 'rgba(12, 8, 5, 0.72)';
     ctx.fillRect(4, S * 0.46, S - 8, S * 0.08);
 
     const albedo = new THREE.CanvasTexture(canvas);
@@ -226,16 +261,38 @@ export class TireTrackSystem {
               emissiveColor: new THREE.Color(0xff4d0a),
               emissiveIntensity: 0.65,
             }
-          : {
-              albedo,
-              emissiveMap: null,
-              roughness: 0.36,
-              metalness: 0.06,
-              baseColor: new THREE.Color(0xffffff),
-              slipColor: new THREE.Color(0x9ec8ed),
-              emissiveColor: new THREE.Color(0x000000),
-              emissiveIntensity: 0.0,
-            };
+          : biomeId === 'cyber-canyon'
+            ? {
+                albedo,
+                emissiveMap,
+                roughness: 0.34,
+                metalness: 0.24,
+                baseColor: new THREE.Color(0xffffff),
+                slipColor: new THREE.Color(0xf2d7ee),
+                emissiveColor: new THREE.Color(0xa5668b),
+                emissiveIntensity: 0.38,
+              }
+            : biomeId === 'monsoon'
+              ? {
+                  albedo,
+                  emissiveMap: null,
+                  roughness: 0.2,
+                  metalness: 0.14,
+                  baseColor: new THREE.Color(0xffffff),
+                  slipColor: new THREE.Color(0x5a7f68),
+                  emissiveColor: new THREE.Color(0x000000),
+                  emissiveIntensity: 0.0,
+                }
+              : {
+                  albedo,
+                  emissiveMap: null,
+                  roughness: 0.36,
+                  metalness: 0.06,
+                  baseColor: new THREE.Color(0xffffff),
+                  slipColor: new THREE.Color(0x9ec8ed),
+                  emissiveColor: new THREE.Color(0x000000),
+                  emissiveIntensity: 0.0,
+                };
 
     this.styles.set(biomeId, style);
     return style;

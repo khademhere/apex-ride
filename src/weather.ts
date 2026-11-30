@@ -1,18 +1,20 @@
 import * as THREE from 'three';
 import { BiomeId, GraphicsPreset, WeatherMode } from './types';
 import { VehiclePhysics } from './physics';
-import { CHUNK_WIDTH, roadSurfaceY, terrainSlopeAt } from './terrain';
+import {
+  CHUNK_WIDTH,
+  createMulberry32,
+  getActiveTerrainSeedUint,
+  mixSeed,
+  roadSurfaceY,
+  terrainSlopeAt,
+} from './terrain';
 
 export interface WetPatchSpan {
   centerX: number;
   halfLen: number;
   centerZ: number;
   halfWidth: number;
-}
-
-function hash1D(n: number): number {
-  const x = Math.sin(n * 91.7 + 217.3) * 43758.5453;
-  return x - Math.floor(x);
 }
 
 /**
@@ -25,9 +27,13 @@ export function getWetPatchSpansForChunk(chunkIndex: number): WetPatchSpan[] {
 
   const startX = chunkIndex * CHUNK_WIDTH;
   const candidateOffsets = [12, 24, 38];
+  const rng = createMulberry32(mixSeed(getActiveTerrainSeedUint(), chunkIndex, 37));
 
   for (let i = 0; i < candidateOffsets.length; i++) {
-    const jitter = (hash1D(chunkIndex * 17 + i * 31) - 0.5) * 4.2;
+    const jitter = (rng() - 0.5) * 4.2;
+    const lenRoll = rng();
+    const widthRoll = rng();
+    const zRoll = rng();
     const cx = startX + candidateOffsets[i] + jitter;
     if (cx < 10) continue;
 
@@ -35,9 +41,9 @@ export function getWetPatchSpansForChunk(chunkIndex: number): WetPatchSpan[] {
     const slopeBefore = Math.abs(terrainSlopeAt(cx - 2.5));
     const slopeAfter = Math.abs(terrainSlopeAt(cx + 2.5));
     if (slope < 0.26 && slopeBefore < 0.34 && slopeAfter < 0.34) {
-      const halfLen = 2.6 + hash1D(chunkIndex * 43 + i) * 2.1;
-      const halfWidth = 1.85 + hash1D(chunkIndex * 59 + i) * 0.95;
-      const centerZ = (hash1D(chunkIndex * 71 + i) - 0.5) * 1.4;
+      const halfLen = 2.6 + lenRoll * 2.1;
+      const halfWidth = 1.85 + widthRoll * 0.95;
+      const centerZ = (zRoll - 0.5) * 1.4;
       spans.push({ centerX: cx, halfLen, centerZ, halfWidth });
     }
   }
@@ -399,7 +405,36 @@ export class WeatherSystem {
       this.precipMat.opacity = 0.85;
       this.mistMat.color.setHex(0x7c2d12);
       this.mistMat.opacity = 0.16;
+    } else if (biomeId === 'cyber-canyon') {
+      this.wetMaterial.color.setHex(0x161428);
+      this.wetMaterial.emissive.setHex(0x69306d);
+      this.wetMaterial.emissiveMap = null;
+      this.wetMaterial.emissiveIntensity = 0.24;
+      this.wetMaterial.roughness = 0.05;
+      this.wetMaterial.metalness = 0.45;
+      this.wetMaterial.envMapIntensity = 2.8;
+      this.wetMaterial.normalScale.set(0.28, 0.28);
+
+      this.precipMat.color.setHex(0xffb878);
+      this.precipMat.opacity = 0.68;
+      this.mistMat.color.setHex(0xa5668b);
+      this.mistMat.opacity = 0.16;
+    } else if (biomeId === 'monsoon') {
+      this.wetMaterial.color.setHex(0x14221a);
+      this.wetMaterial.emissive.setHex(0x0c241b);
+      this.wetMaterial.emissiveMap = null;
+      this.wetMaterial.emissiveIntensity = 0.08;
+      this.wetMaterial.roughness = 0.04;
+      this.wetMaterial.metalness = 0.42;
+      this.wetMaterial.envMapIntensity = 3.0;
+      this.wetMaterial.normalScale.set(0.65, 0.65);
+
+      this.precipMat.color.setHex(0xc8f4ea);
+      this.precipMat.opacity = 0.72;
+      this.mistMat.color.setHex(0x95d5b2);
+      this.mistMat.opacity = 0.24;
     } else {
+      // Aurora pass
       this.wetMaterial.color.setHex(0x0d2136);
       this.wetMaterial.emissive.setHex(0x0c4252);
       this.wetMaterial.emissiveMap = null;
@@ -513,6 +548,10 @@ export class WeatherSystem {
       _col.setRGB(0.75, 0.88, 1.0);
     } else if (this.biomeId === 'volcanic') {
       _col.setRGB(1.0, 0.52, 0.14);
+    } else if (this.biomeId === 'cyber-canyon') {
+      _col.setRGB(0.92, 0.62, 0.82);
+    } else if (this.biomeId === 'monsoon') {
+      _col.setRGB(0.68, 0.92, 0.86);
     } else {
       _col.setRGB(0.84, 0.96, 1.0);
     }
@@ -554,9 +593,16 @@ export class WeatherSystem {
     if (this.biomeId === 'alpine') {
       this.rippleNormalTex.offset.x = (timeSec * 0.12) % 1;
       this.rippleNormalTex.offset.y = (timeSec * 0.08) % 1;
+    } else if (this.biomeId === 'monsoon') {
+      // Lively raindrop surface ripples
+      this.rippleNormalTex.offset.x = (timeSec * 0.24) % 1;
+      this.rippleNormalTex.offset.y = (timeSec * 0.19) % 1;
     } else if (this.biomeId === 'volcanic') {
       this.rippleNormalTex.offset.x = (timeSec * 0.035) % 1;
       this.rippleNormalTex.offset.y = (timeSec * 0.05) % 1;
+    } else if (this.biomeId === 'cyber-canyon') {
+      this.rippleNormalTex.offset.x = (timeSec * 0.07) % 1;
+      this.rippleNormalTex.offset.y = (timeSec * 0.04) % 1;
     } else {
       this.rippleNormalTex.offset.x = (timeSec * 0.01) % 1;
       this.rippleNormalTex.offset.y = 0;
@@ -631,6 +677,18 @@ export class WeatherSystem {
         s.y -= 24.0 * dt;
         _dummy.rotation.set(0, 0, -0.2);
         _dummy.scale.set(0.022, 0.72 * s.scale, 0.022);
+      } else if (this.biomeId === 'monsoon') {
+        // Heavier wind-driven angled monsoon rain streaks catching headlights
+        s.x -= 8.4 * dt;
+        s.y -= 31.0 * dt;
+        _dummy.rotation.set(0, 0, -0.27);
+        _dummy.scale.set(0.028, 1.08 * s.scale, 0.028);
+      } else if (this.biomeId === 'cyber-canyon') {
+        // Sunlit drifting red-amber canyon dust motes
+        s.x -= (2.4 + Math.sin(s.phase * 1.4 + i) * 0.9) * dt;
+        s.y += Math.sin(s.phase * 1.8 + i) * 0.75 * dt;
+        _dummy.rotation.set(s.phase * 1.2, s.phase * 0.9, 0);
+        _dummy.scale.setScalar(0.075 * s.scale);
       } else if (this.biomeId === 'volcanic') {
         // Rising glowing cinders / ash motes
         s.x += Math.sin(s.phase * 2.2 + i) * 1.6 * dt;

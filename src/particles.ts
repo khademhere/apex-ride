@@ -39,7 +39,7 @@ export class ParticleSystem {
 
   private dustColor = new THREE.Color(BIOMES.alpine.dustColor);
   private ambientColor = new THREE.Color(BIOMES.alpine.ambientParticleColor);
-  private ambientMode: 'pollen' | 'embers' | 'snow' = 'pollen';
+  private ambientMode: 'pollen' | 'embers' | 'snow' | 'dust-motes' | 'rain' = 'pollen';
 
   constructor() {
     const dustGeo = new THREE.DodecahedronGeometry(0.26, 0);
@@ -190,6 +190,54 @@ export class ParticleSystem {
     if (this.glowMesh.instanceColor) this.glowMesh.instanceColor.needsUpdate = true;
   }
 
+  public spawnWetSplash(x: number, y: number, z: number, vx: number): void {
+    for (let i = 0; i < 6; i++) {
+      const slot = this.glowPool[this.glowCursor];
+      const idx = this.glowCursor;
+      this.glowCursor = (this.glowCursor + 1) % MAX_GLOW;
+
+      slot.active = true;
+      slot.x = x + (Math.random() - 0.5) * 0.6;
+      slot.y = y + 0.1 + Math.random() * 0.25;
+      slot.z = z + (Math.random() - 0.5) * 0.9;
+      slot.vx = -vx * 0.25 + (Math.random() - 0.5) * 3.8;
+      slot.vy = 2.6 + Math.random() * 3.4;
+      slot.vz = (Math.random() - 0.5) * 3.2;
+      slot.age = 0;
+      slot.life = 0.26 + Math.random() * 0.18;
+      slot.scale0 = 0.72;
+      slot.scale1 = 0.08;
+      _col.setRGB(0.62, 0.92, 1.0);
+      this.glowMesh.setColorAt(idx, _col);
+    }
+    if (this.glowMesh.instanceColor) this.glowMesh.instanceColor.needsUpdate = true;
+  }
+
+  public spawnWashMistRing(x: number, y: number): void {
+    const count = 28;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2;
+      const slot = this.glowPool[this.glowCursor];
+      const idx = this.glowCursor;
+      this.glowCursor = (this.glowCursor + 1) % MAX_GLOW;
+
+      slot.active = true;
+      slot.x = x + Math.cos(ang) * 1.4;
+      slot.y = y + 0.45 + Math.random() * 0.4;
+      slot.z = Math.sin(ang) * 1.4;
+      slot.vx = Math.cos(ang) * (2.6 + Math.random() * 1.6);
+      slot.vy = 1.4 + Math.random() * 2.2;
+      slot.vz = Math.sin(ang) * (2.6 + Math.random() * 1.6);
+      slot.age = 0;
+      slot.life = 0.48 + Math.random() * 0.25;
+      slot.scale0 = 1.45;
+      slot.scale1 = 0.12;
+      _col.setRGB(0.45, 0.95, 1.0).lerp(new THREE.Color(1, 1, 1), Math.random() * 0.65);
+      this.glowMesh.setColorAt(idx, _col);
+    }
+    if (this.glowMesh.instanceColor) this.glowMesh.instanceColor.needsUpdate = true;
+  }
+
   public update(dt: number, cameraX: number, cameraY: number): void {
     // 1. Dust / mud plumes
     for (let i = 0; i < MAX_DUST; i++) {
@@ -248,15 +296,21 @@ export class ParticleSystem {
     }
     this.glowMesh.instanceMatrix.needsUpdate = true;
 
-    // 3. Ambient Biome Particles (snow, volcanic embers, sunlit pollen)
+    // 3. Ambient Biome Particles (snow, volcanic embers, dust-motes, rain, sunlit pollen)
     for (let i = 0; i < MAX_AMBIENT; i++) {
       const s = this.ambientPool[i];
       if (this.ambientMode === 'snow') {
         s.x -= 2.2 * dt;
         s.y -= 3.6 * dt;
+      } else if (this.ambientMode === 'rain') {
+        s.x -= 5.8 * dt;
+        s.y -= 18.0 * dt;
       } else if (this.ambientMode === 'embers') {
         s.x += Math.sin(s.age * 2 + i) * 1.4 * dt;
         s.y += 2.8 * dt;
+      } else if (this.ambientMode === 'dust-motes') {
+        s.x -= (1.1 + Math.sin(s.age + i) * 0.45) * dt;
+        s.y += Math.sin(s.age * 1.5 + i) * 0.5 * dt;
       } else {
         s.x += Math.cos(s.age + i) * 0.6 * dt;
         s.y += Math.sin(s.age * 1.4 + i) * 0.4 * dt;
@@ -270,11 +324,26 @@ export class ParticleSystem {
       if (s.y > cameraY + 14) s.y -= 26;
 
       _dummy.position.set(s.x, s.y, s.z);
-      _dummy.rotation.set(0, 0, s.age * 1.5);
-      _dummy.scale.setScalar(s.scale0);
+      _dummy.rotation.set(0, 0, this.ambientMode === 'rain' ? -0.25 : s.age * 1.5);
+      _dummy.scale.set(
+        s.scale0 * (this.ambientMode === 'rain' ? 0.35 : 1),
+        s.scale0 * (this.ambientMode === 'rain' ? 2.8 : 1),
+        s.scale0
+      );
       _dummy.updateMatrix();
       this.ambientMesh.setMatrixAt(i, _dummy.matrix);
     }
     this.ambientMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public dispose(): void {
+    this.dustMesh.geometry.dispose();
+    (this.dustMesh.material as THREE.Material).dispose();
+    this.glowMesh.geometry.dispose();
+    (this.glowMesh.material as THREE.Material).dispose();
+    this.ambientMesh.geometry.dispose();
+    const ambMat = this.ambientMesh.material as THREE.MeshBasicMaterial;
+    ambMat.map?.dispose();
+    ambMat.dispose();
   }
 }

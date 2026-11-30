@@ -6,6 +6,7 @@ import {
   VEHICLES,
   VehicleId,
   VehicleUpgrades,
+  normalizeVehicleId,
 } from './types';
 
 export const GARAGE_STORAGE_KEY = 'apex_ridge_garage_v1';
@@ -85,16 +86,20 @@ export function createDefaultSaveData(legacyBest = 0): GarageSaveData {
   return {
     version: 1,
     coins: STARTER_COINS,
-    selectedVehicle: 'trophy',
+    selectedVehicle: 'baja-truck',
     bestByBiome: {
       alpine: safeLegacy,
       volcanic: 0,
-      glacial: 0,
+      aurora: 0,
+      'cyber-canyon': 0,
+      monsoon: 0,
     },
     upgrades: {
-      trophy: { ...DEFAULT_UPGRADES },
-      buggy: { ...DEFAULT_UPGRADES },
-      crawler: { ...DEFAULT_UPGRADES },
+      'baja-truck': { ...DEFAULT_UPGRADES },
+      'rally-buggy': { ...DEFAULT_UPGRADES },
+      'armored-6x6': { ...DEFAULT_UPGRADES },
+      'cyber-rover': { ...DEFAULT_UPGRADES },
+      'sand-rail': { ...DEFAULT_UPGRADES },
     },
   };
 }
@@ -104,11 +109,7 @@ export function sanitizeSaveData(raw: unknown, legacyBest = 0): GarageSaveData {
   if (!raw || typeof raw !== 'object') return fallback;
 
   const obj = raw as Record<string, unknown>;
-  const rawVehicle = obj.selectedVehicle;
-  const selectedVehicle: VehicleId =
-    rawVehicle === 'trophy' || rawVehicle === 'buggy' || rawVehicle === 'crawler'
-      ? rawVehicle
-      : 'trophy';
+  const selectedVehicle = normalizeVehicleId(obj.selectedVehicle);
 
   const coinsRaw = Number(obj.coins);
   const coins = Number.isFinite(coinsRaw) && coinsRaw >= 0 ? Math.round(coinsRaw) : fallback.coins;
@@ -134,12 +135,16 @@ export function sanitizeSaveData(raw: unknown, legacyBest = 0): GarageSaveData {
     bestByBiome: {
       alpine: cleanDist(rawBest.alpine, fallback.bestByBiome.alpine),
       volcanic: cleanDist(rawBest.volcanic, 0),
-      glacial: cleanDist(rawBest.glacial, 0),
+      aurora: Math.max(cleanDist(rawBest.aurora, 0), cleanDist(rawBest.glacial, 0)),
+      'cyber-canyon': cleanDist(rawBest['cyber-canyon'], 0),
+      monsoon: cleanDist(rawBest.monsoon, 0),
     },
     upgrades: {
-      trophy: sanitizeUpgrades(rawUpgrades.trophy),
-      buggy: sanitizeUpgrades(rawUpgrades.buggy),
-      crawler: sanitizeUpgrades(rawUpgrades.crawler),
+      'baja-truck': sanitizeUpgrades(rawUpgrades['baja-truck'] ?? rawUpgrades.trophy),
+      'rally-buggy': sanitizeUpgrades(rawUpgrades['rally-buggy'] ?? rawUpgrades.buggy),
+      'armored-6x6': sanitizeUpgrades(rawUpgrades['armored-6x6'] ?? rawUpgrades.crawler),
+      'cyber-rover': sanitizeUpgrades(rawUpgrades['cyber-rover']),
+      'sand-rail': sanitizeUpgrades(rawUpgrades['sand-rail']),
     },
   };
 }
@@ -257,9 +262,11 @@ export class GarageStore {
       selectedVehicle: this.data.selectedVehicle,
       bestByBiome: { ...this.data.bestByBiome },
       upgrades: {
-        trophy: { ...this.data.upgrades.trophy },
-        buggy: { ...this.data.upgrades.buggy },
-        crawler: { ...this.data.upgrades.crawler },
+        'baja-truck': { ...this.data.upgrades['baja-truck'] },
+        'rally-buggy': { ...this.data.upgrades['rally-buggy'] },
+        'armored-6x6': { ...this.data.upgrades['armored-6x6'] },
+        'cyber-rover': { ...this.data.upgrades['cyber-rover'] },
+        'sand-rail': { ...this.data.upgrades['sand-rail'] },
       },
     };
   }
@@ -324,6 +331,20 @@ export class GarageStore {
       newLevel: current + 1,
       coinsLeft: this.data.coins,
     };
+  }
+
+  public hasAnyMaxedStat(): boolean {
+    for (const u of Object.values(this.data.upgrades)) {
+      if (
+        u.engine >= MAX_UPGRADE_LEVEL ||
+        u.suspension >= MAX_UPGRADE_LEVEL ||
+        u.tires >= MAX_UPGRADE_LEVEL ||
+        u.turbo >= MAX_UPGRADE_LEVEL
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public resetSave(): void {

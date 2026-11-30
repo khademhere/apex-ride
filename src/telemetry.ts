@@ -25,7 +25,7 @@ export function classifyWheelSurface(
   const spans = getWetPatchSpansForChunk(chunkIdx);
   const wet = isPointOnWetPatch(worldX, 0, spans);
   if (wet > 0.15) {
-    return biomeId === 'glacial' ? 'ICE' : 'WET';
+    return biomeId === 'aurora' ? 'ICE' : 'WET';
   }
   return 'DRY';
 }

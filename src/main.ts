@@ -8,10 +8,12 @@ import './index.css';
 
 import {
   AIStateLabel,
+  AudioMixerConfig,
   BIOMES,
   BiomeId,
   CameraMode,
   ControlInput,
+  GameModeId,
   GamePhase,
   GraphicsPreset,
   LookAheadSample,
@@ -19,11 +21,18 @@ import {
   TelemetrySnapshot,
   TimeOfDayMode,
   UpgradeStatKey,
+  VEHICLES,
   VehicleId,
+  VehicleLivery,
   WeatherMode,
 } from './types';
 import { ProceduralTextureLibrary } from './textures';
-import { TerrainManager, terrainHeightAt } from './terrain';
+import {
+  TerrainManager,
+  generateRandomSeedCode,
+  setActiveTerrainSeed,
+  terrainHeightAt,
+} from './terrain';
 import { FIXED_DT, VehiclePhysics } from './physics';
 import { PredictiveAutoplay } from './autoplay';
 import { VehicleRig } from './vehicleMesh';
@@ -31,9 +40,11 @@ import { ParticleSystem } from './particles';
 import { ProceduralAudioEngine } from './audio';
 import { GameHud } from './hud';
 import { TireTrackSystem } from './tireTracks';
-import { WeatherSystem } from './weather';
+import { WeatherSystem, getWetPatchSpansForChunk, isPointOnWetPatch } from './weather';
 import { PhotoModeController } from './photoMode';
 import { GarageStore } from './garage';
+import { LiveryStore } from './liveries';
+import { WorldPropsManager } from './props';
 import {
   DirectorController,
   TimeOfDayLightingState,
@@ -42,6 +53,10 @@ import {
 import { GhostController } from './ghost';
 import { ProTelemetryHud, buildProTelemetryFrame } from './telemetry';
 import { LiveStateSnapshot, ReplayController, ReplayFrame } from './replay';
+import { PostFxController } from './postfx';
+import { WearSimulator } from './vehicleWear';
+import { ComboEngine } from './combos';
+import { ChallengeStore } from './challenges';
 
 const SKY_VERTEX_SHADER = `
   varying vec3 vWorldDir;
@@ -159,6 +174,7 @@ class ApexRidgeApp {
 
   private readonly textures: ProceduralTextureLibrary;
   private readonly terrain: TerrainManager;
+  private readonly worldProps: WorldPropsManager;
   private readonly tireTracks: TireTrackSystem;
   private readonly weather: WeatherSystem;
   private readonly physics: VehiclePhysics;
@@ -169,14 +185,34 @@ class ApexRidgeApp {
   private readonly hud: GameHud;
   private readonly photoMode: PhotoModeController;
   private readonly garage: GarageStore;
+  private readonly liveryStore: LiveryStore;
   private readonly director = new DirectorController();
   private readonly ghost: GhostController;
   private readonly proTelemetry: ProTelemetryHud;
   private readonly replay: ReplayController;
+  private readonly postFx: PostFxController;
+  private readonly wear: WearSimulator;
+  private readonly combos = new ComboEngine();
+  private readonly challenges = new ChallengeStore();
+  private readonly garageSpotlight: THREE.SpotLight;
+  private readonly garageSpotlightTarget = new THREE.Object3D();
+
+  // Volumetric atmospheric sun shafts (Dawn / Golden Hour)
+  private readonly sunShaftGroup = new THREE.Group();
+  private readonly sunShaftTex: THREE.CanvasTexture;
+  private readonly sunShaftMeshes: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    offsetX: number;
+    baseRot: number;
+    baseOpacity: number;
+  }> = [];
 
   private phase: GamePhase = 'title';
   private biomeId: BiomeId = 'alpine';
-  private vehicleId: VehicleId = 'trophy';
+  private vehicleId: VehicleId = 'baja-truck';
+  private gameMode: GameModeId = 'endless';
+  private seedCode = 'APEX-2026';
   private cameraMode: CameraMode = 'action';
   private graphicsPreset: GraphicsPreset = 'ultra';
   private resolutionScale: ResolutionScale = 1.0;
@@ -223,6 +259,18 @@ class ApexRidgeApp {
   private readonly scratchExhaust: THREE.Vector3[] = [];
   private exhaustTimer = 0;
 
+  // Live Garage 3D Showcase Turntable state
+  private garageSavedCamPos = new THREE.Vector3();
+  private garageSavedCamTarget = new THREE.Vector3();
+  private garageSavedFov = 48;
+  private garageYaw = 0.72;
+  private garagePitch = 0.22;
+  private garageZoom = 8.4;
+  private garageDragging = false;
+  private garageDragLastX = 0;
+  private garageDragLastY = 0;
+  private garageAutoSpin = true;
+
   // Throttled PMREM guard
   private pmremEnvTex: THREE.Texture | null = null;
   private envBakeCooldown = 5.5;
@@ -231,7 +279,12 @@ class ApexRidgeApp {
   constructor(rootEl: HTMLElement) {
     this.isSoftwareGl = detectSoftwareWebGL();
     this.garage = new GarageStore();
+    this.liveryStore = new LiveryStore();
     this.vehicleId = this.garage.getSelectedVehicle();
+    this.seedCode = setActiveTerrainSeed(this.challenges.data.seedCode);
+    this.gameMode = this.challenges.data.lastMode;
+    this.postFx = new PostFxController(this.graphicsPreset, this.biomeId);
+    this.wear = new WearSimulator(this.biomeId);
 
     // Isolated canvas mount container
     this.mountEl = document.createElement('div');
@@ -290,6 +343,61 @@ class ApexRidgeApp {
     this.skyMesh = new THREE.Mesh(skyGeo, skyMat);
     this.scene.add(this.skyMesh);
 
+    // Volumetric Sun Shafts (soft additive gradient quads anchored between mid/far ridges)
+    const shaftCanvas = document.createElement('canvas');
+    shaftCanvas.width = 128;
+    shaftCanvas.height = 256;
+    const sCtx = shaftCanvas.getContext('2d')!;
+    const hGrad = sCtx.createLinearGradient(0, 0, 128, 0);
+    hGrad.addColorStop(0.0, 'rgba(255,255,255,0)');
+    hGrad.addColorStop(0.28, 'rgba(255,255,255,0.45)');
+    hGrad.addColorStop(0.5, 'rgba(255,255,255,1)');
+    hGrad.addColorStop(0.72, 'rgba(255,255,255,0.45)');
+    hGrad.addColorStop(1.0, 'rgba(255,255,255,0)');
+    sCtx.fillStyle = hGrad;
+    sCtx.fillRect(0, 0, 128, 256);
+    sCtx.globalCompositeOperation = 'destination-in';
+    const vGrad = sCtx.createLinearGradient(0, 0, 0, 256);
+    vGrad.addColorStop(0.0, 'rgba(255,255,255,0)');
+    vGrad.addColorStop(0.22, 'rgba(255,255,255,0.85)');
+    vGrad.addColorStop(0.65, 'rgba(255,255,255,0.42)');
+    vGrad.addColorStop(1.0, 'rgba(255,255,255,0)');
+    sCtx.fillStyle = vGrad;
+    sCtx.fillRect(0, 0, 128, 256);
+    this.sunShaftTex = new THREE.CanvasTexture(shaftCanvas);
+
+    const shaftSpecs = [
+      { ox: -36, z: -56, w: 18, h: 68, rot: -0.06, op: 0.085 },
+      { ox: -12, z: -48, w: 22, h: 74, rot: -0.02, op: 0.105 },
+      { ox: 14, z: -62, w: 26, h: 80, rot: 0.03, op: 0.095 },
+      { ox: 38, z: -52, w: 20, h: 70, rot: 0.07, op: 0.08 },
+      { ox: 60, z: -66, w: 24, h: 76, rot: 0.09, op: 0.07 },
+    ];
+    for (const sp of shaftSpecs) {
+      const geo = new THREE.PlaneGeometry(sp.w, sp.h);
+      const mat = new THREE.MeshBasicMaterial({
+        map: this.sunShaftTex,
+        color: 0xffd59a,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(sp.ox, 0, sp.z);
+      this.sunShaftGroup.add(mesh);
+      this.sunShaftMeshes.push({
+        mesh,
+        mat,
+        offsetX: sp.ox,
+        baseRot: sp.rot,
+        baseOpacity: sp.op,
+      });
+    }
+    this.scene.add(this.sunShaftGroup);
+
     // 3-Point PBR Lighting Rig (1 shadow-casting key + hemisphere + rim)
     this.hemiLight = new THREE.HemisphereLight(
       BIOMES.alpine.hemiSkyColor,
@@ -326,7 +434,12 @@ class ApexRidgeApp {
     // Subsystems
     this.textures = new ProceduralTextureLibrary(this.renderer, this.isSoftwareGl);
     this.terrain = new TerrainManager(this.textures, this.biomeId);
+    this.terrain.setFuelSpacing(this.gameMode === 'eco-fuel' ? 1.35 : 1);
     this.scene.add(this.terrain.root);
+
+    this.worldProps = new WorldPropsManager(this.biomeId);
+    this.worldProps.setGameMode(this.gameMode);
+    this.scene.add(this.worldProps.root);
 
     this.weather = new WeatherSystem(this.renderer, this.isSoftwareGl, this.biomeId);
     this.scene.add(this.weather.root);
@@ -338,9 +451,18 @@ class ApexRidgeApp {
       this.vehicleId,
       this.garage.getMultipliers(this.vehicleId)
     );
+    this.physics.setEcoFuelMode(this.gameMode === 'eco-fuel');
     this.autoplayAI = new PredictiveAutoplay();
     this.vehicleRig = new VehicleRig(this.textures.vehicle, this.vehicleId);
+    this.vehicleRig.applyLivery(this.liveryStore.getLivery(this.vehicleId));
     this.scene.add(this.vehicleRig.root);
+
+    // Subtle studio spotlight used only during Garage 3D Turntable Showcase
+    this.garageSpotlight = new THREE.SpotLight(0xfff4e0, 0, 26, Math.PI / 4.2, 0.72, 1.2);
+    this.garageSpotlight.castShadow = false;
+    this.scene.add(this.garageSpotlight);
+    this.scene.add(this.garageSpotlightTarget);
+    this.garageSpotlight.target = this.garageSpotlightTarget;
 
     this.ghost = new GhostController(this.textures.vehicle);
     this.scene.add(this.ghost.root);
@@ -349,8 +471,11 @@ class ApexRidgeApp {
     this.scene.add(this.particles.root);
 
     this.audio = new ProceduralAudioEngine();
+    this.audio.setDrivetrain(VEHICLES[this.vehicleId].drivetrain);
+    this.audio.setBiome(this.biomeId);
 
     // Post-processing pipeline (GPU only; Software WebGL renders direct for crisp non-blocking frame times)
+    // Strict order: RenderPass -> UnrealBloomPass -> PostFxPass -> OutputPass
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
@@ -361,6 +486,7 @@ class ApexRidgeApp {
         0.88
       );
       this.composer.addPass(this.bloomPass);
+      this.composer.addPass(this.postFx.createPass());
       this.composer.addPass(new OutputPass());
     }
 
@@ -401,6 +527,18 @@ class ApexRidgeApp {
       onSelectScale: (s) => this.applyGraphicsSettings(this.graphicsPreset, s),
       onSelectTimeOfDay: (mode) => this.selectTimeOfDay(mode),
       onPurchaseUpgrade: (vid, stat) => this.purchaseUpgrade(vid, stat),
+      onUpdateLivery: (vid, patch) => this.updateVehicleLivery(vid, patch),
+      onResetLivery: (vid) => this.resetVehicleLivery(vid),
+      onGarageTabChange: (tab) => {
+        if (tab === 'achievements') this.syncAchievementsHud();
+      },
+      onWashVehicle: () => this.washVehicle(),
+      onSelectMode: (mode) => this.selectGameMode(mode),
+      onApplySeed: (seed) => this.applySeed(seed),
+      onRandomSeed: () => this.applySeed(generateRandomSeedCode()),
+      onCopySeed: () => this.copySeedCode(),
+      onToggleCas: () => this.toggleCas(),
+      onUpdateAudioMixer: (patch) => this.updateAudioMixer(patch),
       onResetSave: () => this.resetGarageSave(),
       onPedalChange: (pedal, pressed) => {
         this.audio.unlock();
@@ -418,7 +556,23 @@ class ApexRidgeApp {
       bloomPass: this.bloomPass,
       isSoftwareGl: this.isSoftwareGl,
       onExit: () => this.togglePhotoMode(false),
+      onPhotoPostFxBegin: () => this.postFx.beginPhotoPreview(),
+      onPhotoPostFxChange: (v, g) => this.postFx.setPhotoPreview(v, g),
+      onPhotoPostFxExit: () => this.postFx.restoreFromPhotoPreview(),
+      onPhotoCaptured: () => {
+        if (this.challenges.reportPhotoCaptured()) {
+          this.audio.playAchievementChime();
+          this.syncAchievementsHud();
+        }
+        this.pushHudSnapshot();
+      },
     });
+
+    if (this.garage.hasAnyMaxedStat()) {
+      this.challenges.reportMaxedStat();
+    }
+    this.challenges.reportBiomeVisited(this.biomeId);
+    this.syncAchievementsHud();
 
     this.applyBiome('alpine');
     this.applyGraphicsSettings('ultra', 1.0);
@@ -434,6 +588,7 @@ class ApexRidgeApp {
 
     // Warm up chunks & initial camera immediately so frame 0 is lush and ready
     this.terrain.update(this.physics.x, 0);
+    this.worldProps.update(this.physics.x, this.physics.y, 0, 0, 0, this.particles);
     this.vehicleRig.sync(this.physics, 1, 0);
     this.updateCameraAndLights(0.016);
     if (!this.isSoftwareGl) {
@@ -451,8 +606,59 @@ class ApexRidgeApp {
   private bindEvents(): void {
     window.addEventListener('resize', () => this.handleResize());
 
+    // Live Garage 3D Turntable drag-to-spin & wheel-zoom handlers
+    this.mountEl.addEventListener('pointerdown', (e) => {
+      if (!this.garageOpen) return;
+      this.garageDragging = true;
+      this.garageAutoSpin = false;
+      this.garageDragLastX = e.clientX;
+      this.garageDragLastY = e.clientY;
+      try {
+        this.mountEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failure on synthetic events
+      }
+    });
+    this.mountEl.addEventListener('pointermove', (e) => {
+      if (!this.garageOpen || !this.garageDragging) return;
+      const dx = e.clientX - this.garageDragLastX;
+      const dy = e.clientY - this.garageDragLastY;
+      this.garageDragLastX = e.clientX;
+      this.garageDragLastY = e.clientY;
+      this.garageYaw -= dx * 0.0085;
+      this.garagePitch = Math.max(-0.04, Math.min(0.68, this.garagePitch + dy * 0.0065));
+    });
+    const endGarageDrag = () => {
+      this.garageDragging = false;
+    };
+    this.mountEl.addEventListener('pointerup', endGarageDrag);
+    this.mountEl.addEventListener('pointercancel', endGarageDrag);
+    this.mountEl.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.garageOpen) return;
+        e.preventDefault();
+        this.garageZoom = Math.max(5.8, Math.min(12.0, this.garageZoom + e.deltaY * 0.0045));
+      },
+      { passive: false }
+    );
+
     window.addEventListener('keydown', (e) => {
       if (e.repeat) return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const isTyping =
+        activeEl !== null &&
+        (activeEl.tagName === 'INPUT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.tagName === 'SELECT' ||
+          activeEl.isContentEditable);
+      if (isTyping) {
+        if (e.code === 'Escape') {
+          activeEl.blur();
+        }
+        return;
+      }
+
       this.audio.unlock();
 
       const code = e.code;
@@ -644,6 +850,8 @@ class ApexRidgeApp {
 
     this.tireTracks?.setPreset(preset);
     this.weather?.setPreset(preset);
+    this.postFx.setPreset(preset);
+    this.postFx.setResolution(Math.round(w * targetPr), Math.round(h * targetPr));
   }
 
   private updateTimeOfDayLighting(dt: number, advanceCycle: boolean): void {
@@ -678,6 +886,20 @@ class ApexRidgeApp {
 
     this.vehicleRig.setNightBeamStrength(tod.nightFactor);
 
+    // Volumetric Sun Shafts synced cleanly to Dawn/Golden sun angle
+    const showShafts = !this.isSoftwareGl && this.graphicsPreset !== 'high';
+    this.sunShaftGroup.visible = showShafts;
+    if (showShafts) {
+      const sunWarmth = Math.max(0, Math.min(1, (1 - tod.nightFactor * 1.35) * (1 - Math.abs(tod.sunElevation - 0.24) * 1.4)));
+      const tilt = Math.atan2(this.skyUniforms.uSunDir.value.x, Math.max(0.25, this.skyUniforms.uSunDir.value.y)) * 0.45;
+      for (let i = 0; i < this.sunShaftMeshes.length; i++) {
+        const s = this.sunShaftMeshes[i];
+        s.mat.color.set(tod.sunColor);
+        s.mat.opacity = s.baseOpacity * sunWarmth;
+        s.mesh.rotation.z = s.baseRot + tilt;
+      }
+    }
+
     // Performance-guarded PMREM reflection update (GPU only, at most once every 5.5s on big brightness shifts)
     if (!this.isSoftwareGl) {
       this.envBakeCooldown = Math.max(0, this.envBakeCooldown - dt);
@@ -702,11 +924,19 @@ class ApexRidgeApp {
   private applyBiome(biomeId: BiomeId): void {
     this.biomeId = biomeId;
     this.terrain.setBiome(biomeId);
+    this.worldProps.setBiome(biomeId);
     this.tireTracks.setBiome(biomeId);
     this.weather.setBiome(biomeId);
     this.particles.setBiome(biomeId);
+    this.postFx.setBiome(biomeId);
+    this.wear.setBiome(biomeId);
+    this.audio.setBiome(biomeId);
     this.replay.buffer.reset();
-    this.ghost.loadBiomeGhost(biomeId);
+    this.ghost.loadBiomeGhost(biomeId, this.seedCode);
+    if (this.challenges.reportBiomeVisited(biomeId)) {
+      this.audio.playAchievementChime();
+      this.syncAchievementsHud();
+    }
     this.updateTimeOfDayLighting(0, false);
   }
 
@@ -720,9 +950,102 @@ class ApexRidgeApp {
     this.vehicleId = id;
     this.garage.setSelectedVehicle(id);
     this.vehicleRig.setVehicle(id);
+    this.vehicleRig.applyLivery(this.liveryStore.getLivery(id));
     this.vehicleRig.setNightBeamStrength(this.timeOfDayState?.nightFactor ?? 0);
+    this.audio.setDrivetrain(VEHICLES[id].drivetrain);
     this.physics.switchVehicleKeepRun(id, this.garage.getMultipliers(id));
+    this.vehicleRig.sync(this.physics, 1, 0);
+    this.vehicleRig.setWearState(this.wear.wearLevel, this.wear.wetnessLevel, this.biomeId);
     this.autoplayAI.reset();
+    this.pushHudSnapshot();
+  }
+
+  private syncAchievementsHud(): void {
+    this.hud.syncAchievements(this.challenges.getAchievementList());
+  }
+
+  private washVehicle(): void {
+    this.audio.unlock();
+    if (this.wear.triggerWash()) {
+      this.audio.playWashSpray();
+      this.particles.spawnWashMistRing(this.physics.x, this.physics.y);
+      this.vehicleRig.setWearState(this.wear.wearLevel, this.wear.wetnessLevel, this.biomeId);
+      this.pushHudSnapshot();
+    }
+  }
+
+  private selectGameMode(mode: GameModeId): void {
+    if (this.gameMode === mode) return;
+    this.gameMode = mode;
+    this.challenges.setMode(mode);
+    this.worldProps.setGameMode(mode);
+    this.physics.setEcoFuelMode(mode === 'eco-fuel');
+    this.terrain.setFuelSpacing(mode === 'eco-fuel' ? 1.35 : 1);
+    const label =
+      mode === 'time-attack'
+        ? '1,000M SPRINT ARMED'
+        : mode === 'eco-fuel'
+        ? 'ECO-FUEL ENDURANCE ARMED'
+        : 'ENDLESS CLIMB ARMED';
+    this.challenges.enqueueToast('mode', label, `Seed ${this.seedCode} · ${BIOMES[this.biomeId].name}`, '#f59e0b');
+    this.restartRun();
+  }
+
+  private applySeed(rawSeed: string): void {
+    const nextSeed = setActiveTerrainSeed(rawSeed);
+    this.seedCode = nextSeed;
+    this.challenges.setSeedCode(nextSeed);
+    this.challenges.enqueueToast(
+      'mode',
+      `TRACK SEED: ${nextSeed}`,
+      'Deterministic mountain geometry & ghost updated',
+      '#38bdf8'
+    );
+    this.restartRun();
+  }
+
+  private copySeedCode(): void {
+    try {
+      void navigator.clipboard?.writeText(this.seedCode);
+    } catch {
+      // Ignore restricted clipboard contexts
+    }
+    this.challenges.enqueueToast(
+      'mode',
+      `SEED COPIED: ${this.seedCode}`,
+      'Share this code to race identical ridges',
+      '#38bdf8'
+    );
+    this.pushHudSnapshot();
+  }
+
+  private toggleCas(): void {
+    const cur = this.postFx.getConfig().casEnabled;
+    this.postFx.setCasEnabled(!cur);
+    this.pushHudSnapshot();
+  }
+
+  private updateAudioMixer(patch: Partial<AudioMixerConfig>): void {
+    this.audio.unlock();
+    this.audio.setMixer(patch);
+    this.pushHudSnapshot();
+  }
+
+  private updateVehicleLivery(vehicleId: VehicleId, patch: Partial<VehicleLivery>): void {
+    const updated = this.liveryStore.updateLivery(vehicleId, patch);
+    if (vehicleId === this.vehicleId) {
+      this.vehicleRig.applyLivery(updated);
+      this.vehicleRig.setNightBeamStrength(this.timeOfDayState?.nightFactor ?? 0);
+    }
+    this.pushHudSnapshot();
+  }
+
+  private resetVehicleLivery(vehicleId: VehicleId): void {
+    const reset = this.liveryStore.resetVehicleLivery(vehicleId);
+    if (vehicleId === this.vehicleId) {
+      this.vehicleRig.applyLivery(reset);
+      this.vehicleRig.setNightBeamStrength(this.timeOfDayState?.nightFactor ?? 0);
+    }
     this.pushHudSnapshot();
   }
 
@@ -734,25 +1057,33 @@ class ApexRidgeApp {
       if (vehicleId === this.vehicleId) {
         this.physics.setUpgrades(this.garage.getMultipliers(vehicleId));
       }
+      if (this.garage.hasAnyMaxedStat() && this.challenges.reportMaxedStat()) {
+        this.audio.playAchievementChime();
+        this.syncAchievementsHud();
+      }
       this.pushHudSnapshot();
     }
   }
 
   private resetGarageSave(): void {
     this.garage.resetSave();
+    this.liveryStore.resetAll();
     this.vehicleId = this.garage.getSelectedVehicle();
     this.vehicleRig.setVehicle(this.vehicleId);
+    this.vehicleRig.applyLivery(this.liveryStore.getLivery(this.vehicleId));
     this.vehicleRig.setNightBeamStrength(this.timeOfDayState?.nightFactor ?? 0);
+    this.audio.setDrivetrain(VEHICLES[this.vehicleId].drivetrain);
     this.physics.setUpgrades(this.garage.getMultipliers(this.vehicleId));
+    this.vehicleRig.sync(this.physics, 1, 0);
     this.pushHudSnapshot();
   }
 
   private selectBiome(id: BiomeId): void {
     if (this.phase === 'playing') {
-      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance);
+      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance, this.seedCode);
     }
     this.applyBiome(id);
-    this.ghost.startNewRun(id);
+    this.ghost.startNewRun(id, this.seedCode);
     this.pushHudSnapshot();
   }
 
@@ -769,25 +1100,33 @@ class ApexRidgeApp {
       this.replay.exit();
     }
     if (this.phase === 'playing' || this.phase === 'gameover') {
-      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance);
+      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance, this.seedCode);
     }
     this.garageOpen = false;
     this.keysHeld.clear();
     this.pedalGasHeld = false;
     this.pedalBrakeHeld = false;
     this.pedalNitroHeld = false;
+    this.physics.setEcoFuelMode(this.gameMode === 'eco-fuel');
     this.physics.setUpgrades(this.garage.getMultipliers(this.vehicleId));
     this.physics.reset(this.vehicleId);
     this.autoplayAI.reset();
     this.director.reset();
+    this.combos.reset();
+    this.challenges.resetRunSprint();
+    this.wear.resetRun();
+    this.vehicleRig.setWearState(0, 0, this.biomeId);
     this.slowMoActive = false;
     this.runElapsed = 0;
     this.lastBrakeInput = 0;
     this.replay.buffer.reset();
     this.proTelemetry.resetHistory();
-    this.ghost.startNewRun(this.biomeId);
+    this.ghost.startNewRun(this.biomeId, this.seedCode);
+    this.terrain.setFuelSpacing(this.gameMode === 'eco-fuel' ? 1.35 : 1);
     this.terrain.resetCollectibles();
     this.terrain.update(0, this.simTime);
+    this.worldProps.setGameMode(this.gameMode);
+    this.worldProps.reset();
     this.tireTracks.reset();
     this.weather.reset();
     this.lastComboText = '';
@@ -806,21 +1145,27 @@ class ApexRidgeApp {
       this.replay.exit();
     }
     if (this.phase === 'playing' || this.phase === 'gameover') {
-      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance);
+      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance, this.seedCode);
     }
     this.garageOpen = false;
     this.autoplayEnabled = false;
+    this.physics.setEcoFuelMode(this.gameMode === 'eco-fuel');
     this.physics.setUpgrades(this.garage.getMultipliers(this.vehicleId));
     this.physics.reset(this.vehicleId);
     this.autoplayAI.reset();
     this.director.reset();
+    this.combos.reset();
+    this.challenges.resetRunSprint();
+    this.wear.resetRun();
+    this.vehicleRig.setWearState(0, 0, this.biomeId);
     this.slowMoActive = false;
     this.runElapsed = 0;
     this.lastBrakeInput = 0;
     this.replay.buffer.reset();
     this.proTelemetry.resetHistory();
-    this.ghost.startNewRun(this.biomeId);
+    this.ghost.startNewRun(this.biomeId, this.seedCode);
     this.terrain.resetCollectibles();
+    this.worldProps.reset();
     this.tireTracks.reset();
     this.weather.reset();
     this.setPhase('title');
@@ -852,12 +1197,27 @@ class ApexRidgeApp {
     this.pedalGasHeld = false;
     this.pedalBrakeHeld = false;
     this.pedalNitroHeld = false;
+    this.garageDragging = false;
 
     if (next) {
+      this.garageSavedCamPos.copy(this.camPos);
+      this.garageSavedCamTarget.copy(this.camTarget);
+      this.garageSavedFov = this.currentFov;
+      this.garageYaw = 0.72;
+      this.garagePitch = 0.22;
+      this.garageZoom = 8.4;
+      this.garageAutoSpin = true;
       this.hud.toggleDrawer(false);
       this.audio.setPaused(true);
+      this.vehicleRig.sync(this.physics, 1, 0);
     } else {
-      // Immediately apply updated physics multipliers on close without reloading
+      // Restore exact gameplay camera framing & apply upgrades immediately
+      this.camPos.copy(this.garageSavedCamPos);
+      this.camTarget.copy(this.garageSavedCamTarget);
+      this.currentFov = this.garageSavedFov;
+      this.camera.fov = this.garageSavedFov;
+      this.camera.updateProjectionMatrix();
+      this.garageSpotlight.intensity = 0;
       this.physics.setUpgrades(this.garage.getMultipliers(this.vehicleId));
       this.accumulator = 0;
       this.lastTimestamp = performance.now();
@@ -901,7 +1261,7 @@ class ApexRidgeApp {
   }
 
   private toggleGhost(): void {
-    this.ghost.setEnabled(!this.ghost.enabled, this.biomeId);
+    this.ghost.setEnabled(!this.ghost.enabled, this.biomeId, this.seedCode);
     this.pushHudSnapshot();
   }
 
@@ -937,6 +1297,7 @@ class ApexRidgeApp {
     };
 
     if (this.replay.enter(liveSnapshot, fromGameOver)) {
+      this.audio.setReplayAttenuation(true);
       this.pushHudSnapshot();
     }
   }
@@ -946,6 +1307,7 @@ class ApexRidgeApp {
     if (this.photoMode.active) {
       this.photoMode.exit();
     }
+    this.audio.setReplayAttenuation(false);
     const live = this.replay.exit();
     if (live) {
       this.vehicleRig.syncPose(
@@ -1032,7 +1394,8 @@ class ApexRidgeApp {
 
   private toggleMute(): void {
     this.audio.unlock();
-    this.audio.setMuted(!this.audio.muted);
+    this.audio.setMixer({ muted: !this.audio.muted });
+    this.pushHudSnapshot();
   }
 
   private readManualInput(): ControlInput {
@@ -1069,9 +1432,16 @@ class ApexRidgeApp {
     };
   }
 
-  private stepSimulation(dt: number): void {
+  private stepSimulation(dt: number, realDt: number): void {
     if (this.phase === 'paused' || this.garageOpen) {
       this.audio.updateContinuous(1100, 0, 0, false, false);
+      if (this.garageOpen) {
+        if (this.wear.washTimer > 0) {
+          const wRes = this.wear.step(realDt, 0, 0, 0, 0);
+          this.vehicleRig.setWearState(wRes.wearLevel, wRes.wetnessLevel, this.biomeId);
+        }
+        this.vehicleRig.sync(this.physics, 1, 0);
+      }
       return;
     }
 
@@ -1098,7 +1468,12 @@ class ApexRidgeApp {
       const nearby = this.terrain.getNearbyCollectibles(this.physics.x);
 
       if (useAI) {
-        const ai = this.autoplayAI.compute(this.physics, nearby, FIXED_DT);
+        const ai = this.autoplayAI.compute(
+          this.physics,
+          nearby,
+          FIXED_DT,
+          this.gameMode === 'eco-fuel'
+        );
         activeInput = ai.input;
         this.aiStateLabel = ai.stateLabel;
       } else {
@@ -1121,6 +1496,9 @@ class ApexRidgeApp {
       if (!isTitleDemo) {
         this.runElapsed += FIXED_DT;
         this.ghost.recordStep(this.physics, FIXED_DT);
+        if (this.gameMode === 'time-attack' && !this.challenges.sprintFinished) {
+          this.challenges.sprintElapsedSec = this.runElapsed;
+        }
 
         const gainedCoins = this.physics.coins - prevRunCoins;
         if (gainedCoins > 0) {
@@ -1131,6 +1509,9 @@ class ApexRidgeApp {
         if (events.landingImpact > 0.25) {
           this.audio.playImpact(events.landingImpact);
           this.shakeTrauma = Math.min(1, this.shakeTrauma + events.landingImpact * 0.48);
+          if (events.landingImpact > 0.45) {
+            this.postFx.triggerLandingImpact(events.landingImpact);
+          }
         }
         if (events.roofScrape > 0.15) {
           this.audio.playImpact(events.roofScrape);
@@ -1141,10 +1522,77 @@ class ApexRidgeApp {
           this.lastComboText = events.comboText;
           this.lastComboAge = 0;
         }
+
+        // Prompt 9: Stunt Combo Engine & Achievements
+        if (events.flipsLanded > 0) {
+          for (let f = 0; f < events.flipsLanded; f++) {
+            const fRes = this.combos.triggerStunt(
+              events.flipDir > 0 ? 'BACK_FLIP' : 'FRONT_FLIP',
+              this.runElapsed
+            );
+            this.physics.nitro = Math.min(this.physics.nitroCapacity, this.physics.nitro + fRes.nitroGain);
+          }
+          if (this.challenges.reportFlips(events.flipsLanded)) {
+            this.audio.playAchievementChime();
+            this.syncAchievementsHud();
+          }
+        }
+
+        if (events.airLanded) {
+          if (events.landedAirTime >= 1.2) {
+            const aRes = this.combos.triggerStunt('BIG_AIR', this.runElapsed);
+            this.physics.nitro = Math.min(this.physics.nitroCapacity, this.physics.nitro + aRes.nitroGain);
+          }
+          if (
+            events.landedAirTime >= 0.75 &&
+            Math.abs(events.landedRelPitch) <= 0.19 &&
+            events.landingImpact < 1.1
+          ) {
+            const pRes = this.combos.triggerStunt('PERFECT_TOUCHDOWN', this.runElapsed);
+            this.physics.nitro = Math.min(this.physics.nitroCapacity, this.physics.nitro + pRes.nitroGain);
+            if (this.challenges.reportPerfectTouchdown()) {
+              this.audio.playAchievementChime();
+              this.syncAchievementsHud();
+            }
+          }
+        }
+
+        const cc = this.combos.checkCloseCall(
+          FIXED_DT,
+          Math.abs(this.physics.relativePitch),
+          this.physics.groundedWheelCount,
+          this.physics.totalWheelCount,
+          this.physics.wrecked,
+          this.runElapsed
+        );
+        if (cc.triggered) {
+          this.physics.nitro = Math.min(this.physics.nitroCapacity, this.physics.nitro + cc.nitroGain);
+        }
+
+        const bankRes = this.combos.step(FIXED_DT, this.physics.wrecked);
+        if (bankRes) {
+          this.garage.addCoins(bankRes.coinsAwarded);
+          this.physics.coins += bankRes.coinsAwarded;
+          this.physics.nitro = Math.min(this.physics.nitroCapacity, this.physics.nitro + bankRes.nitroAwarded);
+          this.audio.playStuntBank(bankRes.multiplier);
+        }
+
+        if (this.challenges.reportDistance(this.physics.distance)) {
+          this.audio.playAchievementChime();
+          this.syncAchievementsHud();
+        }
+        if (this.challenges.reportAirTime(this.physics.airTime)) {
+          this.audio.playAchievementChime();
+          this.syncAchievementsHud();
+        }
+
         this.garage.recordBestDistance(this.biomeId, this.physics.distance);
 
         if (this.physics.gameOverReason !== null) {
-          this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance);
+          if (this.gameMode === 'eco-fuel') {
+            this.challenges.recordEcoDistance(this.biomeId, this.physics.distance);
+          }
+          this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance, this.seedCode);
           this.setPhase('gameover');
           break;
         }
@@ -1162,8 +1610,21 @@ class ApexRidgeApp {
 
     // Spawn dust plumes & exhaust flames scaled to wheel slip, throttle & Nitro boost
     let maxSkid = 0;
+    let maxSlip = 0;
+    let maxWet = 0;
+    const chunkIdx = Math.floor(this.physics.x / 48);
+    const wetDynamic = this.weather.getWeatherMode() === 'dynamic';
+    const wetSpans = wetDynamic
+      ? [...getWetPatchSpansForChunk(chunkIdx), ...getWetPatchSpansForChunk(chunkIdx + 1)]
+      : [];
+
     for (const w of this.physics.wheels) {
       maxSkid = Math.max(maxSkid, w.skidIntensity);
+      maxSlip = Math.max(maxSlip, Math.abs(w.slipRatio));
+      if (w.grounded && wetSpans.length > 0) {
+        const wetHere = isPointOnWetPatch(w.worldX, 0, wetSpans);
+        if (wetHere > maxWet) maxWet = wetHere;
+      }
       if (w.grounded && (w.skidIntensity > 0.18 || Math.abs(this.physics.vx) > 6)) {
         if (Math.random() < 0.45 + w.skidIntensity * 0.5) {
           const zSide = Math.random() < 0.5 ? 0.9 : -0.9;
@@ -1182,6 +1643,15 @@ class ApexRidgeApp {
         this.particles.spawnFlameOrSpark(w.worldX, w.groundY + 0.15, 0.9, -this.physics.vx * 0.5, 2.2, true);
       }
     }
+
+    // Step Progressive Vehicle Wear & Puddle Rinsing
+    const speed = Math.hypot(this.physics.vx, this.physics.vy);
+    const wearRes = this.wear.step(dt, speed, maxSlip, this.physics.groundedWheelCount, maxWet);
+    if (wearRes.justRinsedPuddle) {
+      this.particles.spawnWetSplash(this.physics.x, this.physics.y - 0.3, 0, this.physics.vx);
+    }
+    this.vehicleRig.setWearState(wearRes.wearLevel, wearRes.wetnessLevel, this.biomeId);
+    this.audio.updateAmbientSpeed(speed);
 
     const nitroActive = this.physics.nitroActive;
     const exhaustInterval = nitroActive ? 0.028 : 0.055;
@@ -1225,10 +1695,76 @@ class ApexRidgeApp {
     );
 
     const alpha = Math.min(1, this.accumulator / FIXED_DT);
+    this.vehicleRig.setTurboHeat(this.physics.turboHeat);
     this.vehicleRig.sync(this.physics, alpha, activeInput.brake);
   }
 
   private updateCameraAndLights(dt: number): void {
+    if (this.garageOpen) {
+      if (this.garageAutoSpin && !this.garageDragging) {
+        this.garageYaw += dt * 0.42;
+      }
+      const horiz = Math.cos(this.garagePitch) * this.garageZoom;
+      const desiredX = this.physics.x + Math.cos(this.garageYaw) * horiz;
+      const desiredZ = Math.sin(this.garageYaw) * horiz;
+      const groundAtCam = terrainHeightAt(desiredX);
+      const desiredY = Math.max(
+        groundAtCam + 0.5,
+        this.physics.y + 0.35 + Math.sin(this.garagePitch) * this.garageZoom
+      );
+
+      // Offset camera target left of screen center on desktop so left Garage drawer never covers the 3D rig
+      const desktopOffset = window.innerWidth >= 768 ? 1.85 : 0;
+      const viewDirX = this.physics.x - desiredX;
+      const viewDirZ = -desiredZ;
+      const lenXZ = Math.max(0.001, Math.hypot(viewDirX, viewDirZ));
+      const rightX = -viewDirZ / lenXZ;
+      const rightZ = viewDirX / lenXZ;
+
+      const targetX = this.physics.x - rightX * desktopOffset;
+      const targetY = this.physics.y + 0.35;
+      const targetZ = -rightZ * desktopOffset;
+
+      const damp = 1 - Math.exp(-8.5 * dt);
+      this.camPos.x += (desiredX - this.camPos.x) * damp;
+      this.camPos.y += (desiredY - this.camPos.y) * damp;
+      this.camPos.z += (desiredZ - this.camPos.z) * damp;
+      this.camTarget.x += (targetX - this.camTarget.x) * damp;
+      this.camTarget.y += (targetY - this.camTarget.y) * damp;
+      this.camTarget.z += (targetZ - this.camTarget.z) * damp;
+
+      this.currentFov += (44 - this.currentFov) * damp;
+      if (Math.abs(this.camera.fov - this.currentFov) > 0.02) {
+        this.camera.fov = this.currentFov;
+        this.camera.updateProjectionMatrix();
+      }
+
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camTarget);
+      this.skyMesh.position.copy(this.camera.position);
+      this.sunShaftGroup.position.set(this.camera.position.x + 12, this.camera.position.y + 18, 0);
+      this.skyUniforms.uTime.value = this.simTime;
+
+      // Studio showcase spotlight illuminating metallic/clearcoat highlights
+      this.garageSpotlight.position.set(desiredX + 1.2, desiredY + 3.2, desiredZ + 1.8);
+      this.garageSpotlight.intensity = 28;
+      this.garageSpotlightTarget.position.set(this.physics.x, this.physics.y + 0.3, 0);
+      this.garageSpotlightTarget.updateMatrixWorld();
+
+      const sunDir = this.skyUniforms.uSunDir.value;
+      this.keyLight.position.set(
+        this.physics.x + sunDir.x * 36 + 8,
+        this.physics.y + Math.max(16, sunDir.y * 42),
+        18
+      );
+      this.keyLight.target.position.set(this.physics.x + 2, this.physics.y, 0);
+      this.keyLight.target.updateMatrixWorld();
+      this.rimLight.position.set(this.physics.x - 16, this.physics.y + 10, -20);
+      return;
+    }
+
+    this.garageSpotlight.intensity = 0;
+
     const vx = this.physics.vx;
     const vy = this.physics.vy;
     const speed = Math.hypot(vx, vy);
@@ -1315,8 +1851,9 @@ class ApexRidgeApp {
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
     this.camera.lookAt(this.camTarget.x, this.camTarget.y, 0);
 
-    // Keep sky dome centered on camera
+    // Keep sky dome & sun shafts centered on camera
     this.skyMesh.position.copy(this.camera.position);
+    this.sunShaftGroup.position.set(this.camera.position.x + 12, this.camera.position.y + 18, 0);
     this.skyUniforms.uTime.value = this.simTime;
 
     // Keep tight directional shadow frustum locked smoothly on vehicle
@@ -1334,6 +1871,13 @@ class ApexRidgeApp {
 
   private pushHudSnapshot(): void {
     const fuelCap = this.physics.getEffectiveFuelCapacity();
+    const wearTel = this.wear.getTelemetry();
+    const sprintBest = this.challenges.getSprintBest(this.biomeId, this.seedCode);
+    const ecoEff =
+      this.physics.fuelBurnedTotalPct > 0.25
+        ? this.physics.distance / this.physics.fuelBurnedTotalPct
+        : 0;
+
     const snap: TelemetrySnapshot = {
       phase: this.phase,
       gameOverReason: this.physics.gameOverReason,
@@ -1385,8 +1929,24 @@ class ApexRidgeApp {
       replayMinOffsetSec: this.replay.buffer.getMinOffsetSec(),
       replayCameraMode: this.replay.cameraMode,
       replayFromGameOver: this.replay.openedFromGameOver,
+      wearLevel: wearTel.wearLevel,
+      wetnessLevel: wearTel.wetnessLevel,
+      wearKind: wearTel.kind,
+      casEnabled: this.postFx.getConfig().casEnabled,
+      audioMixer: this.audio.getMixerConfig(),
+      gameMode: this.gameMode,
+      seedCode: this.seedCode,
+      sprintElapsedSec: this.challenges.sprintElapsedSec,
+      sprintFinished: this.challenges.sprintFinished,
+      sprintMedal: this.challenges.sprintMedal,
+      sprintBestSec: sprintBest ? sprintBest.bestTimeSec : null,
+      sprintSplits: this.challenges.sprintSplits.slice(),
+      ecoEfficiencyMPerPct: ecoEff,
+      fuelBurnedTotalPct: this.physics.fuelBurnedTotalPct,
+      combo: this.combos.getState(),
+      activeToast: this.challenges.getActiveToast(),
     };
-    this.hud.update(snap, this.garage.getSnapshot());
+    this.hud.update(snap, this.garage.getSnapshot(), this.liveryStore.getLivery(this.vehicleId));
   }
 
   private applyReplayFrameToScene(f: ReplayFrame, applyCamera: boolean): void {
@@ -1442,6 +2002,7 @@ class ApexRidgeApp {
     }
 
     this.skyMesh.position.copy(this.camera.position);
+    this.sunShaftGroup.position.set(this.camera.position.x + 12, this.camera.position.y + 18, 0);
     const sunDir = this.skyUniforms.uSunDir.value;
     this.keyLight.position.set(
       f.chassisX + sunDir.x * 36 + 8,
@@ -1464,17 +2025,21 @@ class ApexRidgeApp {
       this.fpsSmooth += (instFps - this.fpsSmooth) * 0.1;
     }
 
+    this.challenges.stepToasts(dt);
+
     if (this.photoMode.active) {
       // Exact freeze: keep physics, wheels, particles, slow-mo, and AI frozen while allowing smooth 360° orbit
       this.shakeTrauma = 0;
       this.slowMoActive = false;
       this.photoMode.update();
+      this.postFx.update(dt, 0, false, this.simTime);
       this.proTelemetry.update(null, 0, this.resolutionScale, false);
 
       if (this.replay.active) {
         this.applyReplayFrameToScene(this.replay.sampleCurrent(), false);
       } else {
         this.skyMesh.position.copy(this.camera.position);
+        this.sunShaftGroup.position.set(this.camera.position.x + 12, this.camera.position.y + 18, 0);
         this.weather.update(
           this.physics,
           0,
@@ -1496,6 +2061,7 @@ class ApexRidgeApp {
     } else if (this.replay.active) {
       this.shakeTrauma = 0;
       this.slowMoActive = false;
+      this.postFx.update(dt, 0, false, this.simTime);
       this.proTelemetry.update(null, 0, this.resolutionScale, false);
       const f = this.replay.step(dt);
       this.applyReplayFrameToScene(f, true);
@@ -1512,11 +2078,97 @@ class ApexRidgeApp {
       this.lastComboAge += simDt;
 
       this.updateTimeOfDayLighting(dt, !worldPaused);
-      this.stepSimulation(simDt);
+      this.stepSimulation(simDt, dt);
       if ((this.phase === 'playing' || this.phase === 'title') && !worldPaused) {
         this.tireTracks.update(this.physics);
       }
       this.terrain.update(this.physics.x, this.simTime);
+      this.worldProps.update(
+        this.physics.x,
+        this.physics.y,
+        this.physics.vx,
+        simDt,
+        this.simTime,
+        this.particles,
+        (count) => {
+          this.audio.playImpact(0.35);
+          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.14);
+          this.postFx.triggerPropShatter();
+          if (this.phase === 'playing') {
+            const wRes = this.combos.triggerStunt('WRECKING_BALL', this.runElapsed);
+            this.physics.nitro = Math.min(this.physics.nitroCapacity, this.physics.nitro + wRes.nitroGain);
+            if (this.challenges.reportPropsShattered(count)) {
+              this.audio.playAchievementChime();
+              this.syncAchievementsHud();
+            }
+          }
+        },
+        {
+          onCheckpoint: (meters) => {
+            if (this.phase !== 'playing') return;
+            const refilled = this.physics.refillCheckpointFuel();
+            this.audio.playFuel();
+            if (
+              this.gameMode === 'time-attack' &&
+              (meters === 250 || meters === 500 || meters === 750)
+            ) {
+              this.challenges.recordSprintGate(
+                meters,
+                this.runElapsed,
+                this.biomeId,
+                this.vehicleId,
+                this.seedCode
+              );
+              this.challenges.enqueueToast(
+                'mode',
+                `${meters}M SPLIT · ${this.runElapsed.toFixed(2)}s`,
+                `+${refilled}% Checkpoint Fuel`,
+                '#38bdf8'
+              );
+            } else {
+              this.challenges.enqueueToast(
+                'mode',
+                `CHECKPOINT ${meters}M`,
+                `+${refilled}% Fuel Refill`,
+                '#10b981'
+              );
+            }
+          },
+          onFinishLine: () => {
+            if (this.phase !== 'playing' || this.gameMode !== 'time-attack') return;
+            const prevAch = this.challenges.getUnlockedCount();
+            const res = this.challenges.recordSprintGate(
+              1000,
+              this.runElapsed,
+              this.biomeId,
+              this.vehicleId,
+              this.seedCode
+            );
+            if (this.challenges.getUnlockedCount() > prevAch) {
+              this.audio.playAchievementChime();
+              this.syncAchievementsHud();
+            }
+            this.audio.playStuntBank(5);
+            this.challenges.enqueueToast(
+              'mode',
+              `1,000M SPRINT FINISHED · ${this.runElapsed.toFixed(2)}s`,
+              `${res.medal.toUpperCase()} MEDAL${res.newBest ? ' · NEW RECORD!' : ''}`,
+              '#fbbf24'
+            );
+            this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance, this.seedCode);
+            this.setPhase('gameover');
+          },
+          onBridgeCrossed: () => {
+            if (this.phase !== 'playing') return;
+            const bRes = this.combos.triggerStunt('BRIDGE_FLYER', this.runElapsed);
+            this.physics.nitro = Math.min(this.physics.nitroCapacity, this.physics.nitro + bRes.nitroGain);
+            if (this.challenges.reportBridgeCrossed()) {
+              this.audio.playAchievementChime();
+              this.syncAchievementsHud();
+            }
+          },
+        }
+      );
       this.updateCameraAndLights(dt);
       this.weather.update(
         this.physics,
@@ -1526,7 +2178,13 @@ class ApexRidgeApp {
         this.camera.position.y,
         worldPaused
       );
-      this.particles.update(simDt, this.camera.position.x, this.camera.position.y);
+      this.particles.update(this.garageOpen ? dt : simDt, this.camera.position.x, this.camera.position.y);
+      this.postFx.update(
+        dt,
+        Math.hypot(this.physics.vx, this.physics.vy),
+        this.physics.nitroActive,
+        this.simTime
+      );
 
       this.ghost.updatePlayback(
         this.physics.x,
@@ -1633,6 +2291,17 @@ class ApexRidgeApp {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.pmremEnvTex?.dispose();
+    this.sunShaftTex.dispose();
+    for (const s of this.sunShaftMeshes) {
+      s.mesh.geometry.dispose();
+      s.mat.dispose();
+    }
+    this.postFx.dispose();
+    this.terrain.dispose();
+    this.worldProps.dispose();
+    this.particles.dispose();
+    this.vehicleRig.dispose();
+    this.textures.dispose();
     this.ghost.dispose();
     this.tireTracks.dispose();
     this.weather.dispose();

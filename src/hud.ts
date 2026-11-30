@@ -1,15 +1,22 @@
 import {
+  AudioMixerConfig,
   BIOMES,
   BiomeId,
   CameraMode,
+  GameModeId,
   GarageSaveData,
   GraphicsPreset,
+  HeadlightTintId,
+  MedalTier,
+  PaintFinishId,
   ResolutionScale,
+  RimFinishId,
   TelemetrySnapshot,
   TimeOfDayMode,
   UpgradeStatKey,
   VEHICLES,
   VehicleId,
+  VehicleLivery,
 } from './types';
 import {
   MAX_UPGRADE_LEVEL,
@@ -17,6 +24,14 @@ import {
   computeVehicleStatBars,
   getUpgradeCost,
 } from './garage';
+import {
+  BODY_PAINT_SWATCHES,
+  HEADLIGHT_TINT_SPECS,
+  PAINT_FINISH_SPECS,
+  RIM_FINISH_SPECS,
+  UNDERGLOW_SWATCHES,
+} from './liveries';
+import { AchievementDef, AchievementProgressItem } from './types';
 
 export interface HudCallbacks {
   onStart: (withAutoplay: boolean) => void;
@@ -41,6 +56,16 @@ export interface HudCallbacks {
   onSelectScale: (scale: ResolutionScale) => void;
   onSelectTimeOfDay: (mode: TimeOfDayMode) => void;
   onPurchaseUpgrade: (vehicleId: VehicleId, stat: UpgradeStatKey) => void;
+  onUpdateLivery: (vehicleId: VehicleId, patch: Partial<VehicleLivery>) => void;
+  onResetLivery: (vehicleId: VehicleId) => void;
+  onGarageTabChange?: (tab: 'upgrades' | 'customize' | 'achievements') => void;
+  onWashVehicle: () => void;
+  onSelectMode: (mode: GameModeId) => void;
+  onApplySeed: (seed: string) => void;
+  onRandomSeed: () => void;
+  onCopySeed: () => void;
+  onToggleCas: () => void;
+  onUpdateAudioMixer: (patch: Partial<AudioMixerConfig>) => void;
   onResetSave: () => void;
   onPedalChange: (pedal: 'gas' | 'brake' | 'nitro', pressed: boolean) => void;
 }
@@ -93,11 +118,39 @@ export class GameHud {
   private goSpeedEl!: HTMLElement;
   private goAirEl!: HTMLElement;
   private goAutoRestartNote!: HTMLElement;
+  private goSprintCard!: HTMLElement;
+  private goSprintMedalEl!: HTMLElement;
+  private goSprintTimeEl!: HTMLElement;
+  private goSprintSplitsEl!: HTMLElement;
+
+  // Prompt 8 & 9 HUD refs
+  private toastBannerEl!: HTMLElement;
+  private toastTitleEl!: HTMLElement;
+  private toastSubEl!: HTMLElement;
+  private sprintHudEl!: HTMLElement;
+  private sprintClockEl!: HTMLElement;
+  private sprintSplitDeltaEl!: HTMLElement;
+  private sprintProgressFillEl!: HTMLElement;
+  private ecoHudEl!: HTMLElement;
+  private comboWidgetEl!: HTMLElement;
+  private comboRingEl!: SVGCircleElement;
+  private comboMultEl!: HTMLElement;
+  private comboCoinsEl!: HTMLElement;
+  private comboFeedEl!: HTMLElement;
 
   private autoRestartToggleBtn!: HTMLButtonElement;
   private slowMoToggleBtn!: HTMLButtonElement;
   private ghostToggleBtn!: HTMLButtonElement;
+  private casToggleBtn!: HTMLButtonElement;
   private todStatusEl!: HTMLElement;
+  private seedInput!: HTMLInputElement;
+  private audioMasterSlider!: HTMLInputElement;
+  private audioSfxSlider!: HTMLInputElement;
+  private audioAmbientSlider!: HTMLInputElement;
+  private audioMasterVal!: HTMLElement;
+  private audioSfxVal!: HTMLElement;
+  private audioAmbientVal!: HTMLElement;
+  private modeBtns = new Map<GameModeId, HTMLButtonElement>();
   private vehicleBtns = new Map<VehicleId, HTMLButtonElement>();
   private biomeBtns = new Map<BiomeId, HTMLButtonElement>();
   private presetBtns = new Map<GraphicsPreset, HTMLButtonElement>();
@@ -112,18 +165,40 @@ export class GameHud {
   private garageStatVals = new Map<string, HTMLElement>();
   private garageUpgradeBtns = new Map<UpgradeStatKey, HTMLButtonElement>();
   private garageUpgradeLevels = new Map<UpgradeStatKey, HTMLElement>();
+  private garageWashBtn!: HTMLButtonElement;
   private garageResetBtn!: HTMLButtonElement;
   private garageResetCancelBtn!: HTMLButtonElement;
+  private garageTabUpgradesBtn!: HTMLButtonElement;
+  private garageTabCustomizeBtn!: HTMLButtonElement;
+  private garageTabAchievementsBtn!: HTMLButtonElement;
+  private garageUpgradesPanel!: HTMLElement;
+  private garageCustomizePanel!: HTMLElement;
+  private garageAchievementsPanel!: HTMLElement;
+  private achievementsSummaryEl!: HTMLElement;
+  private achievementsListEl!: HTMLElement;
+  private achievementFilterBtns = new Map<'all' | 'unlocked' | 'locked', HTMLButtonElement>();
+  private achievementFilter: 'all' | 'unlocked' | 'locked' = 'all';
+  private paintSwatchBtns = new Map<string, HTMLButtonElement>();
+  private paintFinishBtns = new Map<PaintFinishId, HTMLButtonElement>();
+  private rimFinishBtns = new Map<RimFinishId, HTMLButtonElement>();
+  private headlightTintBtns = new Map<HeadlightTintId, HTMLButtonElement>();
+  private underglowToggleBtn!: HTMLButtonElement;
+  private underglowSwatchBtns = new Map<string, HTMLButtonElement>();
+  private resetLiveryBtn!: HTMLButtonElement;
 
   private lastPhase = '';
   private lastPhotoMode = false;
   private lastGarageOpen = false;
   private lastVehicle: VehicleId | '' = '';
   private lastBiome: BiomeId | '' = '';
+  private lastMode: GameModeId | '' = '';
   private lastPreset: GraphicsPreset | '' = '';
   private lastScale: ResolutionScale | 0 = 0;
   private lastTodMode: TimeOfDayMode | '' = '';
+  private lastSeed = '';
   private lastSaveData: GarageSaveData | null = null;
+  private lastLiveryData: VehicleLivery | null = null;
+  private lastAchievements: Array<{ def: AchievementDef; item: AchievementProgressItem }> = [];
 
   constructor(container: HTMLElement, callbacks: HudCallbacks) {
     this.root = container;
@@ -195,9 +270,49 @@ export class GameHud {
                 <div data-el="coins" class="text-base sm:text-lg font-extrabold tabular-nums text-amber-300 leading-none">0</div>
               </div>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <div data-el="ghost-delta" class="hidden self-start hud-glass rounded-lg px-2.5 py-1 text-[11px] font-extrabold tracking-wider uppercase tabular-nums"></div>
+              <div data-el="eco-hud" class="hidden self-start hud-glass rounded-lg px-2.5 py-1 text-[11px] font-extrabold tracking-wider uppercase text-emerald-300 border-emerald-400/40 tabular-nums"></div>
               <div data-el="combo" class="hidden self-start hud-glass rounded-lg px-3 py-1.5 text-xs font-extrabold tracking-widest uppercase text-amber-300 border-amber-400/40"></div>
+            </div>
+
+            <!-- TIME ATTACK SPRINT STOPWATCH & PROGRESS -->
+            <div data-el="sprint-hud" class="hidden hud-glass rounded-xl px-3.5 py-2 flex-col gap-1.5 w-64">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[10px] font-extrabold tracking-[0.16em] uppercase text-amber-400">1,000m Sprint</span>
+                <span data-el="sprint-clock" class="text-sm font-black tabular-nums text-white">00:00.00</span>
+              </div>
+              <div class="h-1.5 w-full rounded-full bg-slate-900 overflow-hidden border border-white/10">
+                <div data-el="sprint-progress" class="h-full bg-amber-400 transition-all" style="width: 0%"></div>
+              </div>
+              <div data-el="sprint-split-delta" class="text-[10px] font-bold tracking-wider uppercase text-slate-300 tabular-nums">Next split: 250m</div>
+            </div>
+
+            <!-- STUNT COMBO RING & FEED -->
+            <div data-el="combo-widget" class="hidden hud-glass rounded-xl px-3 py-2 items-center gap-3 self-start border-amber-400/35">
+              <div class="relative w-11 h-11 shrink-0 flex items-center justify-center">
+                <svg viewBox="0 0 44 44" class="w-11 h-11 -rotate-90">
+                  <circle cx="22" cy="22" r="18" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="3.5"/>
+                  <circle data-el="combo-ring" cx="22" cy="22" r="18" fill="none" stroke="#f59e0b" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="113.1" stroke-dashoffset="0"/>
+                </svg>
+                <span data-el="combo-mult" class="absolute text-xs font-black text-amber-300">×1</span>
+              </div>
+              <div class="flex flex-col min-w-[120px]">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[10px] font-extrabold tracking-widest uppercase text-amber-400">Stunt Chain</span>
+                  <span data-el="combo-coins" class="text-[11px] font-black text-emerald-300 tabular-nums">+0</span>
+                </div>
+                <div data-el="combo-feed" class="text-[11px] font-extrabold text-white tracking-wide uppercase truncate">BIG AIR</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TOP-CENTER SEQUENTIAL ACHIEVEMENT / MODE TOAST -->
+          <div data-el="toast-banner" class="hidden fixed top-20 left-1/2 -translate-x-1/2 z-30 max-w-[90vw] sm:max-w-md hud-glass-strong rounded-xl px-4 py-2.5 items-center gap-3 border-amber-400/50 shadow-[0_12px_32px_rgba(0,0,0,0.55)] pointer-events-none">
+            <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
+            <div>
+              <div data-el="toast-title" class="text-xs font-black tracking-wider uppercase text-amber-300">Achievement Unlocked</div>
+              <div data-el="toast-sub" class="text-[11px] text-slate-200 font-medium">First Milestone</div>
             </div>
           </div>
 
@@ -312,6 +427,27 @@ export class GameHud {
               </div>
 
               <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
+                <div class="text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase">Game Mode</div>
+                <div data-group="modes" class="grid grid-cols-3 gap-1"></div>
+              </div>
+
+              <div class="pt-2 border-t border-white/10 flex flex-col gap-1.5">
+                <div class="text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase">Deterministic Track Seed</div>
+                <div class="flex items-center gap-1.5">
+                  <input data-seed="input" type="text" maxlength="10" value="APEX-2026" aria-label="Track Seed Code" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-slate-950/90 border border-white/15 text-xs font-extrabold tracking-widest uppercase text-amber-300 focus:outline-none focus:border-amber-400" />
+                  <button data-seed="apply" type="button" class="cursor-pointer px-2.5 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black uppercase">Apply</button>
+                  <button data-seed="random" type="button" class="cursor-pointer px-2 py-1.5 rounded-md bg-white/10 hover:bg-white/15 text-slate-200 text-[11px] font-bold uppercase" title="Random Seed">Rnd</button>
+                  <button data-seed="copy" type="button" class="cursor-pointer px-2 py-1.5 rounded-md bg-white/10 hover:bg-white/15 text-slate-200 text-[11px] font-bold uppercase" title="Copy Seed">Copy</button>
+                </div>
+              </div>
+
+              <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold text-slate-200">Post-FX Sharpness (CAS)</span>
+                  <button data-action="cas-toggle" type="button" class="cursor-pointer px-3 py-1 rounded-md text-[11px] font-extrabold tracking-wider uppercase bg-cyan-500 text-slate-950 border border-white/15">
+                    ON
+                  </button>
+                </div>
                 <div class="flex items-center justify-between">
                   <span class="text-xs font-semibold text-slate-200">Ghost Car</span>
                   <button data-action="ghost-toggle" type="button" class="cursor-pointer px-3 py-1 rounded-md text-[11px] font-extrabold tracking-wider uppercase bg-cyan-500 text-slate-950 border border-white/15">
@@ -330,6 +466,25 @@ export class GameHud {
                     OFF
                   </button>
                 </div>
+              </div>
+
+              <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
+                <div class="text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase">Spatial Audio Mixer</div>
+                <label class="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-200">
+                  <span class="w-20">Master</span>
+                  <input data-audio="master" type="range" min="0" max="100" value="78" class="flex-1 accent-amber-400 cursor-pointer" />
+                  <span data-audio="master-val" class="w-8 text-right tabular-nums text-amber-300 font-bold">78%</span>
+                </label>
+                <label class="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-200">
+                  <span class="w-20">Engine/SFX</span>
+                  <input data-audio="sfx" type="range" min="0" max="100" value="85" class="flex-1 accent-amber-400 cursor-pointer" />
+                  <span data-audio="sfx-val" class="w-8 text-right tabular-nums text-amber-300 font-bold">85%</span>
+                </label>
+                <label class="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-200">
+                  <span class="w-20">Ambient</span>
+                  <input data-audio="ambient" type="range" min="0" max="100" value="62" class="flex-1 accent-amber-400 cursor-pointer" />
+                  <span data-audio="ambient-val" class="w-8 text-right tabular-nums text-amber-300 font-bold">62%</span>
+                </label>
               </div>
             </div>
           </div>
@@ -399,16 +554,16 @@ export class GameHud {
         </div>
       </section>
 
-      <!-- GARAGE UPGRADE MODAL -->
-      <section data-el="garage-modal" class="fixed inset-0 z-20 hidden items-center justify-center bg-slate-950/65 pointer-events-auto p-3 sm:p-5">
-        <div class="hud-glass-strong rounded-2xl p-5 sm:p-6 w-full max-w-2xl max-h-[90vh] overflow-y-auto flex flex-col gap-4">
-          <div class="flex items-center justify-between border-b border-white/12 pb-3">
+      <!-- GARAGE UPGRADE & LIVERY STUDIO MODAL (SIDE-DOCKED FOR LIVE 3D SHOWCASE) -->
+      <section data-el="garage-modal" class="fixed inset-0 z-20 hidden items-center justify-start pointer-events-none p-3 sm:p-5">
+        <div class="hud-glass-strong rounded-2xl p-4 sm:p-5 w-full max-w-[485px] max-h-[90vh] flex flex-col gap-3 pointer-events-auto shadow-[0_24px_64px_rgba(0,0,0,0.65)] overflow-hidden">
+          <div class="flex items-center justify-between border-b border-white/12 pb-3 shrink-0">
             <div>
-              <div class="text-[10px] font-extrabold tracking-[0.2em] uppercase text-amber-400">Persistent Workshop</div>
-              <h2 class="text-xl sm:text-2xl font-black tracking-tight text-white leading-tight">GARAGE &amp; UPGRADES</h2>
+              <div class="text-[10px] font-extrabold tracking-[0.2em] uppercase text-amber-400">Workshop &amp; Paint Studio</div>
+              <h2 class="text-lg sm:text-xl font-black tracking-tight text-white leading-tight">GARAGE SHOWCASE</h2>
             </div>
-            <div class="flex items-center gap-3">
-              <div class="rounded-lg bg-amber-500/15 border border-amber-400/35 px-3 py-1.5 flex items-center gap-2">
+            <div class="flex items-center gap-2.5">
+              <div class="rounded-lg bg-amber-500/15 border border-amber-400/35 px-2.5 py-1.5 flex items-center gap-1.5">
                 <svg viewBox="0 0 24 24" class="w-4 h-4 shrink-0" aria-hidden="true">
                   <circle cx="12" cy="12" r="10" fill="#f59e0b" stroke="#0f172a" stroke-width="2"/>
                   <circle cx="12" cy="12" r="6" fill="#fde047"/>
@@ -422,71 +577,151 @@ export class GameHud {
           </div>
 
           <!-- Vehicle Switcher -->
-          <div>
-            <div class="flex items-center justify-between mb-1.5">
-              <span class="text-[10px] font-bold tracking-[0.16em] uppercase text-slate-400">Select Rig</span>
-              <span data-garage="best-summary" class="text-[10px] font-bold tracking-wider uppercase text-slate-300 tabular-nums">Best: Alpine 0m</span>
+          <div class="shrink-0">
+            <div class="flex items-center justify-between mb-1.5 gap-2">
+              <span class="text-[10px] font-bold tracking-[0.16em] uppercase text-slate-400 shrink-0">Select Rig</span>
+              <span data-garage="best-summary" class="text-[10px] font-bold tracking-wide uppercase text-slate-300 tabular-nums text-right truncate">Best: Alpine 0m</span>
             </div>
-            <div data-garage="vehicles" class="grid grid-cols-1 sm:grid-cols-3 gap-2"></div>
+            <div data-garage="vehicles" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5"></div>
           </div>
 
-          <!-- Live Stat Bars -->
-          <div class="rounded-xl bg-white/5 border border-white/10 p-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div>
-              <div class="flex justify-between text-[10px] font-bold uppercase text-slate-300 mb-1">
-                <span>Power</span>
-                <span data-stat-val="power" class="tabular-nums text-amber-300">50</span>
+          <!-- Garage Mode Tabs: UPGRADES | CUSTOMIZE | ACHIEVEMENTS -->
+          <div role="tablist" aria-label="Garage Sections" class="grid grid-cols-3 gap-1 rounded-xl bg-slate-950/60 p-1 border border-white/10 shrink-0">
+            <button data-garage-tab="upgrades" type="button" role="tab" aria-selected="true" class="cursor-pointer py-2 rounded-lg text-[11px] font-black tracking-wider uppercase transition bg-amber-500 text-slate-950">
+              Upgrades
+            </button>
+            <button data-garage-tab="customize" type="button" role="tab" aria-selected="false" class="cursor-pointer py-2 rounded-lg text-[11px] font-black tracking-wider uppercase transition text-slate-300 hover:text-white">
+              Customize
+            </button>
+            <button data-garage-tab="achievements" type="button" role="tab" aria-selected="false" class="cursor-pointer py-2 rounded-lg text-[11px] font-black tracking-wider uppercase transition text-slate-300 hover:text-white">
+              Badges
+            </button>
+          </div>
+
+          <!-- SCROLLABLE TAB CONTENT -->
+          <div class="flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col gap-3">
+            <!-- UPGRADES TAB PANEL -->
+            <div data-garage-panel="upgrades" class="flex flex-col gap-3">
+              <!-- Live Stat Bars -->
+              <div class="rounded-xl bg-white/5 border border-white/10 p-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <div class="flex justify-between text-[10px] font-bold uppercase text-slate-300 mb-1">
+                    <span>Power</span>
+                    <span data-stat-val="power" class="tabular-nums text-amber-300">50</span>
+                  </div>
+                  <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                    <div data-stat-fill="power" class="h-full bg-amber-400 transition-all" style="width: 50%"></div>
+                  </div>
+                </div>
+                <div>
+                  <div class="flex justify-between text-[10px] font-bold uppercase text-slate-300 mb-1">
+                    <span>Susp</span>
+                    <span data-stat-val="suspension" class="tabular-nums text-emerald-300">50</span>
+                  </div>
+                  <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                    <div data-stat-fill="suspension" class="h-full bg-emerald-400 transition-all" style="width: 50%"></div>
+                  </div>
+                </div>
+                <div>
+                  <div class="flex justify-between text-[10px] font-bold uppercase text-slate-300 mb-1">
+                    <span>Grip</span>
+                    <span data-stat-val="traction" class="tabular-nums text-sky-300">50</span>
+                  </div>
+                  <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                    <div data-stat-fill="traction" class="h-full bg-sky-400 transition-all" style="width: 50%"></div>
+                  </div>
+                </div>
+                <div>
+                  <div class="flex justify-between text-[10px] font-bold uppercase text-slate-300 mb-1">
+                    <span>Turbo</span>
+                    <span data-stat-val="turboTank" class="tabular-nums text-cyan-300">50</span>
+                  </div>
+                  <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                    <div data-stat-fill="turboTank" class="h-full bg-cyan-400 transition-all" style="width: 50%"></div>
+                  </div>
+                </div>
               </div>
-              <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden">
-                <div data-stat-fill="power" class="h-full bg-amber-400 transition-all" style="width: 50%"></div>
+
+              <!-- 4 Upgrade Cards -->
+              <div data-garage="upgrades" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+            </div>
+
+            <!-- CUSTOMIZE TAB PANEL (PBR LIVERY STUDIO) -->
+            <div data-garage-panel="customize" class="hidden flex-col gap-3">
+              <div>
+                <div class="text-[10px] font-bold tracking-[0.16em] uppercase text-slate-400 mb-1.5">Body Paint Color</div>
+                <div data-livery="paint-swatches" class="grid grid-cols-4 sm:grid-cols-8 gap-1.5"></div>
+              </div>
+
+              <div>
+                <div class="text-[10px] font-bold tracking-[0.16em] uppercase text-slate-400 mb-1.5">Paint Finish</div>
+                <div data-livery="paint-finishes" class="grid grid-cols-2 gap-1.5"></div>
+              </div>
+
+              <div>
+                <div class="text-[10px] font-bold tracking-[0.16em] uppercase text-slate-400 mb-1.5">Wheel Rim Style</div>
+                <div data-livery="rim-finishes" class="grid grid-cols-2 gap-1.5"></div>
+              </div>
+
+              <div>
+                <div class="text-[10px] font-bold tracking-[0.16em] uppercase text-slate-400 mb-1.5">Headlight Tint</div>
+                <div data-livery="headlight-tints" class="grid grid-cols-2 gap-1.5"></div>
+              </div>
+
+              <div class="rounded-xl bg-white/5 border border-white/10 p-2.5 flex flex-col gap-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-[10px] font-bold tracking-[0.16em] uppercase text-slate-300">Chassis Underglow</span>
+                  <button data-livery="underglow-toggle" type="button" class="cursor-pointer px-3 py-1 rounded-md text-[11px] font-extrabold tracking-wider uppercase bg-slate-800 text-slate-300 border border-white/15 transition">
+                    OFF
+                  </button>
+                </div>
+                <div data-livery="underglow-swatches" class="grid grid-cols-6 gap-1.5"></div>
+              </div>
+
+              <div class="flex items-center justify-between pt-0.5">
+                <span class="text-[10px] text-slate-400 uppercase tracking-wider">Saved automatically per rig</span>
+                <button data-garage="reset-livery" type="button" class="cursor-pointer px-3 py-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-[11px] font-bold uppercase tracking-wider text-slate-200 transition">
+                  Reset Livery
+                </button>
               </div>
             </div>
-            <div>
-              <div class="flex justify-between text-[10px] font-bold uppercase text-slate-300 mb-1">
-                <span>Susp</span>
-                <span data-stat-val="suspension" class="tabular-nums text-emerald-300">50</span>
+
+            <!-- ACHIEVEMENTS TAB PANEL -->
+            <div data-garage-panel="achievements" class="hidden flex-col gap-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <span data-ach="summary" class="text-[11px] font-black tracking-wider uppercase text-amber-300">0 / 12 UNLOCKED</span>
+                <div class="flex items-center gap-1">
+                  <button data-ach-filter="all" type="button" class="cursor-pointer px-2 py-1 rounded text-[10px] font-bold uppercase bg-amber-500 text-slate-950">All</button>
+                  <button data-ach-filter="unlocked" type="button" class="cursor-pointer px-2 py-1 rounded text-[10px] font-bold uppercase bg-white/5 text-slate-300">Unlocked</button>
+                  <button data-ach-filter="locked" type="button" class="cursor-pointer px-2 py-1 rounded text-[10px] font-bold uppercase bg-white/5 text-slate-300">Locked</button>
+                </div>
               </div>
-              <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden">
-                <div data-stat-fill="suspension" class="h-full bg-emerald-400 transition-all" style="width: 50%"></div>
-              </div>
-            </div>
-            <div>
-              <div class="flex justify-between text-[10px] font-bold uppercase text-slate-300 mb-1">
-                <span>Grip</span>
-                <span data-stat-val="traction" class="tabular-nums text-sky-300">50</span>
-              </div>
-              <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden">
-                <div data-stat-fill="traction" class="h-full bg-sky-400 transition-all" style="width: 50%"></div>
-              </div>
-            </div>
-            <div>
-              <div class="flex justify-between text-[10px] font-bold uppercase text-slate-300 mb-1">
-                <span>Turbo</span>
-                <span data-stat-val="turboTank" class="tabular-nums text-cyan-300">50</span>
-              </div>
-              <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden">
-                <div data-stat-fill="turboTank" class="h-full bg-cyan-400 transition-all" style="width: 50%"></div>
-              </div>
+              <div data-ach="list" class="flex flex-col gap-1.5"></div>
             </div>
           </div>
 
-          <!-- 4 Upgrade Cards -->
-          <div data-garage="upgrades" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5"></div>
-
-          <!-- Footer: Reset Save + Apply -->
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
-            <div class="flex items-center gap-2">
-              <button data-garage="reset-save" type="button" class="cursor-pointer px-3 py-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] font-bold uppercase tracking-wider text-rose-300 transition">
-                Reset Save
+          <!-- Footer: Wash + Reset Save + Apply -->
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 shrink-0">
+            <div class="flex items-center gap-1.5">
+              <button data-garage="wash" type="button" class="cursor-pointer px-2.5 py-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-[11px] font-extrabold uppercase tracking-wider text-cyan-200 transition">
+                Wash · 0%
               </button>
-              <button data-garage="reset-cancel" type="button" class="hidden cursor-pointer px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-bold uppercase tracking-wider text-slate-300 transition">
+              <button data-garage="reset-save" type="button" class="cursor-pointer px-2.5 py-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] font-bold uppercase tracking-wider text-rose-300 transition">
+                Reset
+              </button>
+              <button data-garage="reset-cancel" type="button" class="hidden cursor-pointer px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-bold uppercase tracking-wider text-slate-300 transition">
                 Cancel
               </button>
             </div>
-            <button data-action="apply-garage" type="button" class="cursor-pointer px-5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black uppercase tracking-wider transition">
+            <button data-action="apply-garage" type="button" class="cursor-pointer px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black uppercase tracking-wider transition">
               Back to Ridge [G]
             </button>
           </div>
+        </div>
+
+        <!-- Non-blocking turntable hint positioned over open 3D showcase area on desktop -->
+        <div class="hidden md:flex fixed bottom-5 right-6 hud-glass rounded-full px-4 py-1.5 text-[11px] font-bold tracking-wider uppercase text-slate-200 pointer-events-none">
+          Drag 3D Rig to Spin &nbsp;&middot;&nbsp; Scroll to Zoom
         </div>
       </section>
 
@@ -534,6 +769,15 @@ export class GameHud {
                 <span data-el="go-speed">0 km/h</span> &middot; <span data-el="go-air">0.0s</span>
               </div>
             </div>
+          </div>
+
+          <!-- SPRINT COMPLETE SUMMARY CARD -->
+          <div data-el="go-sprint-card" class="hidden mt-4 rounded-xl bg-amber-500/10 border border-amber-400/35 p-3 text-left">
+            <div class="flex items-center justify-between">
+              <span data-el="go-sprint-medal" class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black tracking-widest uppercase">GOLD MEDAL</span>
+              <span data-el="go-sprint-time" class="text-base font-black tabular-nums text-white">00:48.20</span>
+            </div>
+            <div data-el="go-sprint-splits" class="grid grid-cols-4 gap-1.5 mt-2 text-[10px] font-bold text-slate-200 tabular-nums"></div>
           </div>
 
           <div data-el="go-autorestart-note" class="hidden mt-4 text-xs font-bold tracking-wider uppercase text-cyan-300">
@@ -599,16 +843,77 @@ export class GameHud {
     this.goSpeedEl = overlay.querySelector('[data-el="go-speed"]')!;
     this.goAirEl = overlay.querySelector('[data-el="go-air"]')!;
     this.goAutoRestartNote = overlay.querySelector('[data-el="go-autorestart-note"]')!;
+    this.goSprintCard = overlay.querySelector('[data-el="go-sprint-card"]')!;
+    this.goSprintMedalEl = overlay.querySelector('[data-el="go-sprint-medal"]')!;
+    this.goSprintTimeEl = overlay.querySelector('[data-el="go-sprint-time"]')!;
+    this.goSprintSplitsEl = overlay.querySelector('[data-el="go-sprint-splits"]')!;
+
+    this.toastBannerEl = overlay.querySelector('[data-el="toast-banner"]')!;
+    this.toastTitleEl = overlay.querySelector('[data-el="toast-title"]')!;
+    this.toastSubEl = overlay.querySelector('[data-el="toast-sub"]')!;
+    this.sprintHudEl = overlay.querySelector('[data-el="sprint-hud"]')!;
+    this.sprintClockEl = overlay.querySelector('[data-el="sprint-clock"]')!;
+    this.sprintSplitDeltaEl = overlay.querySelector('[data-el="sprint-split-delta"]')!;
+    this.sprintProgressFillEl = overlay.querySelector('[data-el="sprint-progress"]')!;
+    this.ecoHudEl = overlay.querySelector('[data-el="eco-hud"]')!;
+    this.comboWidgetEl = overlay.querySelector('[data-el="combo-widget"]')!;
+    this.comboRingEl = overlay.querySelector('[data-el="combo-ring"]')!;
+    this.comboMultEl = overlay.querySelector('[data-el="combo-mult"]')!;
+    this.comboCoinsEl = overlay.querySelector('[data-el="combo-coins"]')!;
+    this.comboFeedEl = overlay.querySelector('[data-el="combo-feed"]')!;
+
     this.autoRestartToggleBtn = overlay.querySelector('[data-action="auto-restart"]')!;
     this.slowMoToggleBtn = overlay.querySelector('[data-action="slowmo"]')!;
     this.ghostToggleBtn = overlay.querySelector('[data-action="ghost-toggle"]')!;
+    this.casToggleBtn = overlay.querySelector('[data-action="cas-toggle"]')!;
     this.todStatusEl = overlay.querySelector('[data-el="tod-status"]')!;
+    this.seedInput = overlay.querySelector('[data-seed="input"]')!;
+    this.audioMasterSlider = overlay.querySelector('[data-audio="master"]')!;
+    this.audioSfxSlider = overlay.querySelector('[data-audio="sfx"]')!;
+    this.audioAmbientSlider = overlay.querySelector('[data-audio="ambient"]')!;
+    this.audioMasterVal = overlay.querySelector('[data-audio="master-val"]')!;
+    this.audioSfxVal = overlay.querySelector('[data-audio="sfx-val"]')!;
+    this.audioAmbientVal = overlay.querySelector('[data-audio="ambient-val"]')!;
 
     // Garage refs
     this.garageCoinsEl = this.garageModal.querySelector('[data-garage="coins"]')!;
     this.garageBestSummaryEl = this.garageModal.querySelector('[data-garage="best-summary"]')!;
+    this.garageWashBtn = this.garageModal.querySelector('[data-garage="wash"]')!;
     this.garageResetBtn = this.garageModal.querySelector('[data-garage="reset-save"]')!;
     this.garageResetCancelBtn = this.garageModal.querySelector('[data-garage="reset-cancel"]')!;
+    this.garageTabUpgradesBtn = this.garageModal.querySelector('[data-garage-tab="upgrades"]')!;
+    this.garageTabCustomizeBtn = this.garageModal.querySelector('[data-garage-tab="customize"]')!;
+    this.garageTabAchievementsBtn = this.garageModal.querySelector('[data-garage-tab="achievements"]')!;
+    this.garageUpgradesPanel = this.garageModal.querySelector('[data-garage-panel="upgrades"]')!;
+    this.garageCustomizePanel = this.garageModal.querySelector('[data-garage-panel="customize"]')!;
+    this.garageAchievementsPanel = this.garageModal.querySelector('[data-garage-panel="achievements"]')!;
+    this.achievementsSummaryEl = this.garageModal.querySelector('[data-ach="summary"]')!;
+    this.achievementsListEl = this.garageModal.querySelector('[data-ach="list"]')!;
+    this.underglowToggleBtn = this.garageModal.querySelector('[data-livery="underglow-toggle"]')!;
+    this.resetLiveryBtn = this.garageModal.querySelector('[data-garage="reset-livery"]')!;
+
+    this.garageTabUpgradesBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.setGarageTab('upgrades');
+    });
+    this.garageTabCustomizeBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.setGarageTab('customize');
+    });
+    this.garageTabAchievementsBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.setGarageTab('achievements');
+    });
+
+    for (const f of ['all', 'unlocked', 'locked'] as const) {
+      const btn = this.garageModal.querySelector(`[data-ach-filter="${f}"]`) as HTMLButtonElement;
+      this.achievementFilterBtns.set(f, btn);
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.achievementFilter = f;
+        this.renderAchievementsList();
+      });
+    }
 
     for (const statKey of ['power', 'suspension', 'traction', 'turboTank']) {
       this.garageStatFills.set(
@@ -642,8 +947,8 @@ export class GameHud {
       gBtn.type = 'button';
       gBtn.dataset.garageVehicle = vid;
       gBtn.className =
-        'cursor-pointer text-left px-3 py-2.5 rounded-xl border border-white/12 bg-white/5 hover:bg-white/10 transition';
-      gBtn.innerHTML = `<div class="text-xs font-extrabold text-white">${v.name}</div><div class="text-[10px] text-slate-400 mt-0.5 leading-snug">${v.tagline}</div>`;
+        'cursor-pointer text-left px-2.5 py-2 rounded-xl border border-white/12 bg-white/5 hover:bg-white/10 transition';
+      gBtn.innerHTML = `<div class="text-xs font-extrabold text-white leading-tight">${v.name}</div><div class="text-[10px] text-slate-400 mt-0.5 leading-snug line-clamp-1">${v.tagline}</div>`;
       gBtn.addEventListener('click', (e) => {
         (e.currentTarget as HTMLButtonElement).blur();
         this.cb.onSelectVehicle(vid);
@@ -674,13 +979,114 @@ export class GameHud {
       const lvEl = card.querySelector(`[data-upg-lv="${def.key}"]`) as HTMLElement;
       upgBtn.addEventListener('click', (e) => {
         (e.currentTarget as HTMLButtonElement).blur();
-        const vid = (this.lastVehicle || 'trophy') as VehicleId;
+        const vid = (this.lastVehicle || 'baja-truck') as VehicleId;
         this.cb.onPurchaseUpgrade(vid, def.key);
       });
       gUpgradeGroup.appendChild(card);
       this.garageUpgradeBtns.set(def.key, upgBtn);
       this.garageUpgradeLevels.set(def.key, lvEl);
     }
+
+    // Populate Livery Studio Controls
+    const paintGroup = this.garageModal.querySelector('[data-livery="paint-swatches"]')!;
+    for (const sw of BODY_PAINT_SWATCHES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.ariaLabel = `Body Color ${sw.label}`;
+      btn.title = sw.label;
+      btn.className =
+        'cursor-pointer h-8 w-full rounded-lg border-2 border-white/20 transition hover:scale-105';
+      btn.style.backgroundColor = sw.hex;
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        const vid = (this.lastVehicle || 'baja-truck') as VehicleId;
+        this.cb.onUpdateLivery(vid, { bodyColor: sw.hex });
+      });
+      paintGroup.appendChild(btn);
+      this.paintSwatchBtns.set(sw.hex.toLowerCase(), btn);
+    }
+
+    const finishGroup = this.garageModal.querySelector('[data-livery="paint-finishes"]')!;
+    (Object.keys(PAINT_FINISH_SPECS) as PaintFinishId[]).forEach((fid) => {
+      const spec = PAINT_FINISH_SPECS[fid];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className =
+        'cursor-pointer px-2.5 py-2 rounded-lg border border-white/12 bg-white/5 hover:bg-white/10 text-[11px] font-bold uppercase tracking-wider text-slate-200 transition';
+      btn.textContent = spec.label;
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        const vid = (this.lastVehicle || 'baja-truck') as VehicleId;
+        this.cb.onUpdateLivery(vid, { paintFinish: fid });
+      });
+      finishGroup.appendChild(btn);
+      this.paintFinishBtns.set(fid, btn);
+    });
+
+    const rimGroup = this.garageModal.querySelector('[data-livery="rim-finishes"]')!;
+    (Object.keys(RIM_FINISH_SPECS) as RimFinishId[]).forEach((rid) => {
+      const spec = RIM_FINISH_SPECS[rid];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className =
+        'cursor-pointer px-2.5 py-2 rounded-lg border border-white/12 bg-white/5 hover:bg-white/10 text-[11px] font-bold uppercase tracking-wider text-slate-200 transition';
+      btn.textContent = spec.label;
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        const vid = (this.lastVehicle || 'baja-truck') as VehicleId;
+        this.cb.onUpdateLivery(vid, { rimFinish: rid });
+      });
+      rimGroup.appendChild(btn);
+      this.rimFinishBtns.set(rid, btn);
+    });
+
+    const hlGroup = this.garageModal.querySelector('[data-livery="headlight-tints"]')!;
+    (Object.keys(HEADLIGHT_TINT_SPECS) as HeadlightTintId[]).forEach((hid) => {
+      const spec = HEADLIGHT_TINT_SPECS[hid];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className =
+        'cursor-pointer px-2.5 py-2 rounded-lg border border-white/12 bg-white/5 hover:bg-white/10 text-[11px] font-bold uppercase tracking-wider text-slate-200 transition flex items-center justify-center gap-2';
+      btn.innerHTML = `<span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${spec.hex}"></span><span>${spec.label}</span>`;
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        const vid = (this.lastVehicle || 'baja-truck') as VehicleId;
+        this.cb.onUpdateLivery(vid, { headlightTint: hid });
+      });
+      hlGroup.appendChild(btn);
+      this.headlightTintBtns.set(hid, btn);
+    });
+
+    const ugGroup = this.garageModal.querySelector('[data-livery="underglow-swatches"]')!;
+    for (const sw of UNDERGLOW_SWATCHES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.ariaLabel = `Underglow ${sw.label}`;
+      btn.title = sw.label;
+      btn.className =
+        'cursor-pointer h-7 w-full rounded-md border-2 border-white/20 transition hover:scale-105';
+      btn.style.backgroundColor = sw.hex;
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        const vid = (this.lastVehicle || 'baja-truck') as VehicleId;
+        this.cb.onUpdateLivery(vid, { underglowEnabled: true, underglowColor: sw.hex });
+      });
+      ugGroup.appendChild(btn);
+      this.underglowSwatchBtns.set(sw.hex.toLowerCase(), btn);
+    }
+
+    this.underglowToggleBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      const vid = (this.lastVehicle || 'baja-truck') as VehicleId;
+      const next = !(this.lastLiveryData?.underglowEnabled ?? false);
+      this.cb.onUpdateLivery(vid, { underglowEnabled: next });
+    });
+
+    this.resetLiveryBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      const vid = (this.lastVehicle || 'baja-truck') as VehicleId;
+      this.cb.onResetLivery(vid);
+    });
 
     const bGroup = overlay.querySelector('[data-group="biomes"]')!;
     (Object.keys(BIOMES) as BiomeId[]).forEach((bid) => {
@@ -833,6 +1239,66 @@ export class GameHud {
       this.disarmResetConfirm();
     });
 
+    const modeGroup = overlay.querySelector('[data-group="modes"]')!;
+    const modeOpts: Array<{ id: GameModeId; label: string }> = [
+      { id: 'endless', label: 'Endless' },
+      { id: 'time-attack', label: '1,000m Sprint' },
+      { id: 'eco-fuel', label: 'Eco-Fuel' },
+    ];
+    for (const opt of modeOpts) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.mode = opt.id;
+      btn.className =
+        'cursor-pointer px-2 py-1.5 rounded-md border border-white/10 bg-white/5 text-[10px] font-extrabold uppercase text-slate-200 transition';
+      btn.textContent = opt.label;
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.cb.onSelectMode(opt.id);
+      });
+      modeGroup.appendChild(btn);
+      this.modeBtns.set(opt.id, btn);
+    }
+
+    overlay.querySelector('[data-seed="apply"]')!.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onApplySeed(this.seedInput.value);
+    });
+    overlay.querySelector('[data-seed="random"]')!.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onRandomSeed();
+    });
+    overlay.querySelector('[data-seed="copy"]')!.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onCopySeed();
+    });
+
+    this.casToggleBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onToggleCas();
+    });
+
+    this.audioMasterSlider.addEventListener('input', () => {
+      const val = Number(this.audioMasterSlider.value) / 100;
+      this.audioMasterVal.textContent = `${Math.round(val * 100)}%`;
+      this.cb.onUpdateAudioMixer({ master: val });
+    });
+    this.audioSfxSlider.addEventListener('input', () => {
+      const val = Number(this.audioSfxSlider.value) / 100;
+      this.audioSfxVal.textContent = `${Math.round(val * 100)}%`;
+      this.cb.onUpdateAudioMixer({ sfx: val });
+    });
+    this.audioAmbientSlider.addEventListener('input', () => {
+      const val = Number(this.audioAmbientSlider.value) / 100;
+      this.audioAmbientVal.textContent = `${Math.round(val * 100)}%`;
+      this.cb.onUpdateAudioMixer({ ambient: val });
+    });
+
+    this.garageWashBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onWashVehicle();
+    });
+
     this.ghostToggleBtn.addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.cb.onToggleGhost();
@@ -893,10 +1359,130 @@ export class GameHud {
     this.nitroPedal.classList.toggle('bg-cyan-500/25', nitroHeld);
   }
 
+  public setGarageTab(tab: 'upgrades' | 'customize' | 'achievements'): void {
+    const isUpgrades = tab === 'upgrades';
+    const isCustomize = tab === 'customize';
+    const isAchievements = tab === 'achievements';
+
+    this.garageUpgradesPanel.classList.toggle('hidden', !isUpgrades);
+    this.garageUpgradesPanel.classList.toggle('flex', isUpgrades);
+    this.garageCustomizePanel.classList.toggle('hidden', !isCustomize);
+    this.garageCustomizePanel.classList.toggle('flex', isCustomize);
+    this.garageAchievementsPanel.classList.toggle('hidden', !isAchievements);
+    this.garageAchievementsPanel.classList.toggle('flex', isAchievements);
+
+    this.garageTabUpgradesBtn.setAttribute('aria-selected', String(isUpgrades));
+    this.garageTabCustomizeBtn.setAttribute('aria-selected', String(isCustomize));
+    this.garageTabAchievementsBtn.setAttribute('aria-selected', String(isAchievements));
+
+    const activeCls =
+      'cursor-pointer py-2 rounded-lg text-[11px] font-black tracking-wider uppercase transition bg-amber-500 text-slate-950';
+    const idleCls =
+      'cursor-pointer py-2 rounded-lg text-[11px] font-black tracking-wider uppercase transition text-slate-300 hover:text-white';
+
+    this.garageTabUpgradesBtn.className = isUpgrades ? activeCls : idleCls;
+    this.garageTabCustomizeBtn.className = isCustomize ? activeCls : idleCls;
+    this.garageTabAchievementsBtn.className = isAchievements ? activeCls : idleCls;
+
+    if (isAchievements) {
+      this.renderAchievementsList();
+    }
+
+    this.cb.onGarageTabChange?.(tab);
+  }
+
+  public syncAchievements(
+    list: Array<{ def: AchievementDef; item: AchievementProgressItem }>
+  ): void {
+    this.lastAchievements = list;
+    this.renderAchievementsList();
+  }
+
+  private renderAchievementsList(): void {
+    const unlockedCount = this.lastAchievements.filter((a) => a.item.unlocked).length;
+    this.achievementsSummaryEl.textContent = `${unlockedCount} / ${this.lastAchievements.length} UNLOCKED`;
+
+    for (const [f, btn] of this.achievementFilterBtns.entries()) {
+      const active = f === this.achievementFilter;
+      btn.className = active
+        ? 'cursor-pointer px-2 py-1 rounded text-[10px] font-bold uppercase bg-amber-500 text-slate-950'
+        : 'cursor-pointer px-2 py-1 rounded text-[10px] font-bold uppercase bg-white/5 text-slate-300';
+    }
+
+    const filtered = this.lastAchievements.filter((a) => {
+      if (this.achievementFilter === 'unlocked') return a.item.unlocked;
+      if (this.achievementFilter === 'locked') return !a.item.unlocked;
+      return true;
+    });
+
+    this.achievementsListEl.innerHTML = '';
+    for (const { def, item } of filtered) {
+      const pct = Math.max(0, Math.min(100, Math.round((item.progress / def.target) * 100)));
+      const card = document.createElement('div');
+      card.className = `rounded-xl border p-2.5 flex flex-col gap-1.5 ${
+        item.unlocked
+          ? 'bg-emerald-500/10 border-emerald-400/40'
+          : 'bg-white/5 border-white/10'
+      }`;
+      card.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${def.badgeColor};opacity:${item.unlocked ? 1 : 0.35}"></span>
+            <span class="text-xs font-extrabold text-white truncate">${def.title}</span>
+          </div>
+          <span class="text-[10px] font-black uppercase tracking-wider shrink-0 ${
+            item.unlocked ? 'text-emerald-300' : 'text-slate-400'
+          }">${item.unlocked ? 'UNLOCKED' : `${pct}%`}</span>
+        </div>
+        <div class="text-[11px] text-slate-300 leading-snug">${def.description}</div>
+        <div class="h-1 rounded-full bg-slate-900 overflow-hidden">
+          <div class="h-full transition-all" style="width:${pct}%;background:${def.badgeColor}"></div>
+        </div>
+      `;
+      this.achievementsListEl.appendChild(card);
+    }
+  }
+
+  public syncLiveryData(livery: VehicleLivery): void {
+    this.lastLiveryData = { ...livery };
+    const bodyHex = livery.bodyColor.toLowerCase();
+    for (const [hex, btn] of this.paintSwatchBtns.entries()) {
+      const active = hex === bodyHex;
+      btn.classList.toggle('border-white', active);
+      btn.classList.toggle('ring-2', active);
+      btn.classList.toggle('ring-amber-400', active);
+      btn.classList.toggle('border-white/20', !active);
+    }
+    for (const [fid, btn] of this.paintFinishBtns.entries()) {
+      btn.classList.toggle('hud-option-active', fid === livery.paintFinish);
+    }
+    for (const [rid, btn] of this.rimFinishBtns.entries()) {
+      btn.classList.toggle('hud-option-active', rid === livery.rimFinish);
+    }
+    for (const [hid, btn] of this.headlightTintBtns.entries()) {
+      btn.classList.toggle('hud-option-active', hid === livery.headlightTint);
+    }
+
+    this.underglowToggleBtn.textContent = livery.underglowEnabled ? 'ON' : 'OFF';
+    this.underglowToggleBtn.classList.toggle('bg-cyan-500', livery.underglowEnabled);
+    this.underglowToggleBtn.classList.toggle('text-slate-950', livery.underglowEnabled);
+    this.underglowToggleBtn.classList.toggle('bg-slate-800', !livery.underglowEnabled);
+    this.underglowToggleBtn.classList.toggle('text-slate-300', !livery.underglowEnabled);
+
+    const ugHex = livery.underglowColor.toLowerCase();
+    for (const [hex, btn] of this.underglowSwatchBtns.entries()) {
+      const active = livery.underglowEnabled && hex === ugHex;
+      btn.classList.toggle('border-white', active);
+      btn.classList.toggle('ring-2', active);
+      btn.classList.toggle('ring-cyan-400', active);
+      btn.classList.toggle('border-white/20', !active);
+    }
+  }
+
   public syncGarageData(save: GarageSaveData, activeVehicle: VehicleId): void {
     this.lastSaveData = save;
     this.garageCoinsEl.textContent = `${save.coins}`;
-    this.garageBestSummaryEl.textContent = `Best: Alpine ${save.bestByBiome.alpine}m · Volcanic ${save.bestByBiome.volcanic}m · Glacial ${save.bestByBiome.glacial}m`;
+    this.garageBestSummaryEl.textContent = `Alpine ${save.bestByBiome.alpine}m · Volcanic ${save.bestByBiome.volcanic}m · Aurora ${save.bestByBiome.aurora}m · Cyber ${save.bestByBiome['cyber-canyon']}m · Monsoon ${save.bestByBiome.monsoon}m`;
 
     for (const [id, btn] of this.garageVehicleBtns.entries()) {
       btn.classList.toggle('hud-option-active', id === activeVehicle);
@@ -937,7 +1523,7 @@ export class GameHud {
     }
   }
 
-  public update(t: TelemetrySnapshot, saveData?: GarageSaveData): void {
+  public update(t: TelemetrySnapshot, saveData?: GarageSaveData, liveryData?: VehicleLivery): void {
     if (
       this.lastPhase !== t.phase ||
       this.lastPhotoMode !== t.photoMode ||
@@ -959,7 +1545,7 @@ export class GameHud {
       this.titleOverlay.classList.toggle('hidden', t.phase !== 'title' || blockMainOverlays);
       this.titleOverlay.classList.toggle('flex', t.phase === 'title' && !blockMainOverlays);
 
-      const showPlayHud = t.phase === 'playing' && !blockMainOverlays;
+      const showPlayHud = t.phase === 'playing' && !blockMainOverlays && !t.garageOpen;
       this.playOverlay.classList.toggle('hidden', !showPlayHud);
       this.playOverlay.classList.toggle('flex', showPlayHud);
 
@@ -973,16 +1559,44 @@ export class GameHud {
       this.gameOverModal.classList.toggle('flex', t.phase === 'gameover' && !blockMainOverlays);
 
       if (t.phase === 'gameover') {
-        this.goReasonEl.textContent =
-          t.gameOverReason === 'fuel' ? 'Out of Fuel' : 'Chassis Wrecked';
-        this.goTitleEl.textContent =
-          t.gameOverReason === 'fuel' ? 'Tank Empty' : 'Heavy Rollover';
+        const sprintWin = t.gameMode === 'time-attack' && t.sprintFinished;
+        this.goReasonEl.textContent = sprintWin
+          ? '1,000M SPRINT COMPLETE'
+          : t.gameOverReason === 'fuel'
+          ? 'Out of Fuel'
+          : 'Chassis Wrecked';
+        this.goTitleEl.textContent = sprintWin
+          ? 'Finish Arch Crossed'
+          : t.gameOverReason === 'fuel'
+          ? 'Tank Empty'
+          : 'Heavy Rollover';
         this.goDistEl.textContent = `${Math.round(t.distance)}m`;
         this.goBestEl.textContent = `${Math.round(t.bestDistance)}m`;
         this.goCoinsEl.textContent = `+${Math.round(t.runCoins)} (${Math.round(t.coins)})`;
         this.goSpeedEl.textContent = `${Math.round(t.peakSpeedKmh)} km/h`;
         this.goAirEl.textContent = `${t.bestAirTime.toFixed(1)}s`;
         this.goAutoRestartNote.classList.toggle('hidden', !(t.autoplay && t.autoRestart));
+
+        if (sprintWin) {
+          const medalLabel: Record<MedalTier, string> = {
+            platinum: 'APEX PLATINUM',
+            gold: 'GOLD MEDAL',
+            silver: 'SILVER MEDAL',
+            bronze: 'BRONZE MEDAL',
+            none: 'FINISHED',
+          };
+          this.goSprintCard.classList.remove('hidden');
+          this.goSprintMedalEl.textContent = medalLabel[t.sprintMedal];
+          this.goSprintTimeEl.textContent = `${t.sprintElapsedSec.toFixed(2)}s`;
+          this.goSprintSplitsEl.innerHTML = t.sprintSplits
+            .map(
+              (s) =>
+                `<div class="rounded bg-white/5 px-1.5 py-1 text-center"><div class="text-slate-400">${s.gateMeters}m</div><div class="text-white">${s.elapsedSec.toFixed(1)}s</div></div>`
+            )
+            .join('');
+        } else {
+          this.goSprintCard.classList.add('hidden');
+        }
       }
     }
 
@@ -1004,11 +1618,81 @@ export class GameHud {
       this.ghostDeltaEl.classList.add('hidden');
     }
 
-    if (t.lastComboText && t.lastComboAge < 1.8) {
-      this.comboEl.textContent = t.lastComboText;
+    // Eco-Fuel readout
+    if (t.gameMode === 'eco-fuel' && t.phase === 'playing') {
+      this.ecoHudEl.textContent = `ECO ${t.ecoEfficiencyMPerPct.toFixed(1)} m/%`;
+      this.ecoHudEl.classList.remove('hidden');
+    } else {
+      this.ecoHudEl.classList.add('hidden');
+    }
+
+    // Time Attack Stopwatch & Splits HUD
+    if (t.gameMode === 'time-attack' && t.phase === 'playing') {
+      this.sprintHudEl.classList.remove('hidden');
+      this.sprintHudEl.classList.add('flex');
+      const mins = Math.floor(t.sprintElapsedSec / 60);
+      const secs = (t.sprintElapsedSec % 60).toFixed(2).padStart(5, '0');
+      this.sprintClockEl.textContent = `${String(mins).padStart(2, '0')}:${secs}`;
+      const pct = Math.max(0, Math.min(100, (t.distance / 1000) * 100));
+      this.sprintProgressFillEl.style.width = `${pct.toFixed(1)}%`;
+      const lastSplit = t.sprintSplits[t.sprintSplits.length - 1];
+      if (lastSplit) {
+        const deltaStr =
+          lastSplit.deltaSec !== null
+            ? `${lastSplit.deltaSec >= 0 ? '+' : ''}${lastSplit.deltaSec.toFixed(2)}s`
+            : `${lastSplit.elapsedSec.toFixed(2)}s`;
+        this.sprintSplitDeltaEl.textContent = `${lastSplit.gateMeters}m SPLIT: ${deltaStr}`;
+      } else {
+        this.sprintSplitDeltaEl.textContent = 'NEXT SPLIT: 250m';
+      }
+    } else {
+      this.sprintHudEl.classList.add('hidden');
+      this.sprintHudEl.classList.remove('flex');
+    }
+
+    // Combo Ring & Stunt Feed
+    if (t.combo.active && t.phase === 'playing') {
+      this.comboWidgetEl.classList.remove('hidden');
+      this.comboWidgetEl.classList.add('flex');
+      const frac = Math.max(0, Math.min(1, t.combo.timer / Math.max(0.1, t.combo.maxTimer)));
+      this.comboRingEl.style.strokeDashoffset = `${113.1 * (1 - frac)}`;
+      this.comboMultEl.textContent = `×${t.combo.multiplier}${
+        t.combo.multiplier >= t.combo.maxMultiplier ? '!' : ''
+      }`;
+      this.comboCoinsEl.textContent = `+${Math.round(t.combo.bankCoins)}`;
+      this.comboFeedEl.textContent = t.combo.recentStunts[0]?.label ?? 'STUNT CHAIN';
+    } else {
+      this.comboWidgetEl.classList.add('hidden');
+      this.comboWidgetEl.classList.remove('flex');
+    }
+
+    // Combo bank/shatter or legacy combo banner
+    const bannerText =
+      t.combo.lastBankAge < 2.1 && t.combo.lastBankBanner
+        ? t.combo.lastBankBanner
+        : t.lastComboAge < 1.8 && t.lastComboText
+        ? t.lastComboText
+        : '';
+    if (bannerText) {
+      this.comboEl.textContent = bannerText;
       this.comboEl.classList.remove('hidden');
+      const shattered = bannerText.includes('SHATTERED');
+      this.comboEl.classList.toggle('text-rose-300', shattered);
+      this.comboEl.classList.toggle('border-rose-400/50', shattered);
+      this.comboEl.classList.toggle('text-amber-300', !shattered);
     } else {
       this.comboEl.classList.add('hidden');
+    }
+
+    // Sequential Achievement / Mode Toast Banner
+    if (t.activeToast) {
+      this.toastBannerEl.classList.remove('hidden');
+      this.toastBannerEl.classList.add('flex');
+      this.toastTitleEl.textContent = t.activeToast.title;
+      this.toastSubEl.textContent = t.activeToast.subtitle;
+    } else {
+      this.toastBannerEl.classList.add('hidden');
+      this.toastBannerEl.classList.remove('flex');
     }
 
     // Speedometer arc (max 145 km/h with engine upgrades/nitro)
@@ -1123,18 +1807,60 @@ export class GameHud {
     // Perf readout
     this.perfEl.textContent = `${t.renderWidth}×${t.renderHeight} • ${Math.round(t.fps)} FPS`;
 
+    // CAS & Audio Mixer sync
+    this.casToggleBtn.textContent = t.casEnabled ? 'ON' : 'OFF';
+    this.casToggleBtn.classList.toggle('bg-cyan-500', t.casEnabled);
+    this.casToggleBtn.classList.toggle('text-slate-950', t.casEnabled);
+    this.casToggleBtn.classList.toggle('bg-slate-800', !t.casEnabled);
+    this.casToggleBtn.classList.toggle('text-slate-300', !t.casEnabled);
+
+    if (document.activeElement !== this.seedInput && this.lastSeed !== t.seedCode) {
+      this.lastSeed = t.seedCode;
+      this.seedInput.value = t.seedCode;
+    }
+
+    if (document.activeElement !== this.audioMasterSlider) {
+      const mPct = Math.round(t.audioMixer.master * 100);
+      this.audioMasterSlider.value = String(mPct);
+      this.audioMasterVal.textContent = `${mPct}%`;
+    }
+    if (document.activeElement !== this.audioSfxSlider) {
+      const sPct = Math.round(t.audioMixer.sfx * 100);
+      this.audioSfxSlider.value = String(sPct);
+      this.audioSfxVal.textContent = `${sPct}%`;
+    }
+    if (document.activeElement !== this.audioAmbientSlider) {
+      const aPct = Math.round(t.audioMixer.ambient * 100);
+      this.audioAmbientSlider.value = String(aPct);
+      this.audioAmbientVal.textContent = `${aPct}%`;
+    }
+
+    // Garage Wash button label
+    const wearPct = Math.round(t.wearLevel * 100);
+    this.garageWashBtn.textContent = `Wash · ${wearPct}%`;
+
     // Sync Garage UI when open or data changed
     if (saveData && (t.garageOpen || this.lastSaveData === null)) {
       this.syncGarageData(saveData, t.vehicleId);
     }
+    if (liveryData && (t.garageOpen || this.lastLiveryData === null)) {
+      this.syncLiveryData(liveryData);
+    }
 
     // Highlight active drawer choices only when changed
+    if (this.lastMode !== t.gameMode) {
+      this.lastMode = t.gameMode;
+      for (const [m, btn] of this.modeBtns.entries()) {
+        btn.classList.toggle('hud-option-active', m === t.gameMode);
+      }
+    }
     if (this.lastVehicle !== t.vehicleId) {
       this.lastVehicle = t.vehicleId;
       for (const [id, btn] of this.vehicleBtns.entries()) {
         btn.classList.toggle('hud-option-active', id === t.vehicleId);
       }
       if (saveData) this.syncGarageData(saveData, t.vehicleId);
+      if (liveryData) this.syncLiveryData(liveryData);
     }
     if (this.lastBiome !== t.biomeId) {
       this.lastBiome = t.biomeId;

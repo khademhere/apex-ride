@@ -417,7 +417,16 @@ export function computeTimeOfDayLighting(
   const sunAzimuth = 0.25 + Math.sin(phase01 * Math.PI * 2) * 0.42;
 
   // Adapt cleanly to biome character
-  const biomeWeight = biomeId === 'alpine' ? 0.16 : biomeId === 'volcanic' ? 0.56 : 0.46;
+  const biomeWeight =
+    biomeId === 'alpine'
+      ? 0.16
+      : biomeId === 'volcanic'
+        ? 0.56
+        : biomeId === 'cyber-canyon'
+          ? 0.62
+          : biomeId === 'monsoon'
+            ? 0.54
+            : 0.46;
   const skyZenith = mixBaseAndTint(todZenith, new THREE.Color(b.skyZenith), biomeWeight);
   const skyHorizon = mixBaseAndTint(todHorizon, new THREE.Color(b.skyHorizon), biomeWeight);
   const sunColor = mixBaseAndTint(todSun, new THREE.Color(b.sunColor), biomeWeight * 0.85);
@@ -434,9 +443,13 @@ export function computeTimeOfDayLighting(
   const nightFactor =
     biomeId === 'volcanic'
       ? Math.max(0.55, Math.min(1, nightRaw * 0.65 + 0.45))
-      : biomeId === 'glacial'
+      : biomeId === 'aurora'
         ? Math.max(0.28, Math.min(1, nightRaw * 0.78 + 0.25))
-        : nightRaw;
+        : biomeId === 'cyber-canyon'
+          ? Math.max(0.32, Math.min(1, nightRaw * 0.75 + 0.28))
+          : biomeId === 'monsoon'
+            ? Math.max(0.18, Math.min(1, nightRaw * 0.72 + 0.16))
+            : nightRaw;
 
   const auroraStrength = b.hasAurora ? 0.35 + nightFactor * 0.75 : 0;
 

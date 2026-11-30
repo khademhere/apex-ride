@@ -4,17 +4,85 @@ import { ProceduralTextureLibrary } from './textures';
 
 export const CHUNK_WIDTH = 48;
 export const ROAD_HALF_WIDTH = 4.3;
+export const DEFAULT_SEED_CODE = 'APEX-2026';
 
-function hash1D(n: number): number {
-  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
-  return x - Math.floor(x);
+const SEED_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function normalizeSeedCode(raw: string): string {
+  const cleaned = String(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+  if (!cleaned) return DEFAULT_SEED_CODE;
+  if (cleaned.length <= 4) return cleaned;
+  return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`;
 }
 
-function smoothNoise1D(x: number): number {
+export function hashSeedToUint32(seedStr: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function createMulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function mixSeed(worldSeed: number, chunkIndex: number, streamTag: number): number {
+  let h = worldSeed >>> 0;
+  h ^= Math.imul(chunkIndex | 0, 0x9e3779b1);
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h ^= Math.imul(streamTag | 0, 0xc2b2ae35);
+  h = Math.imul(h ^ (h >>> 13), 0x27d4eb2f);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+export function generateRandomSeedCode(): string {
+  let code = '';
+  for (let i = 0; i < 8; i++) {
+    const idx = Math.floor(Math.random() * SEED_ALPHABET.length);
+    code += SEED_ALPHABET[idx];
+  }
+  return `${code.slice(0, 4)}-${code.slice(4)}`;
+}
+
+let activeSeedCode = DEFAULT_SEED_CODE;
+let activeSeedUint = hashSeedToUint32(DEFAULT_SEED_CODE);
+const DEFAULT_SEED_UINT = activeSeedUint;
+
+export function setActiveTerrainSeed(seedCodeOrRaw: string): string {
+  activeSeedCode = normalizeSeedCode(seedCodeOrRaw);
+  activeSeedUint = hashSeedToUint32(activeSeedCode);
+  return activeSeedCode;
+}
+
+export function getActiveTerrainSeedCode(): string {
+  return activeSeedCode;
+}
+
+export function getActiveTerrainSeedUint(): number {
+  return activeSeedUint;
+}
+
+function hash1D(n: number, streamTag = 1): number {
+  const s = mixSeed(activeSeedUint, n | 0, streamTag);
+  return (s & 0xffffff) / 0x1000000;
+}
+
+function smoothNoise1D(x: number, streamTag = 2): number {
   const i = Math.floor(x);
   const f = x - i;
   const u = f * f * (3 - 2 * f);
-  return hash1D(i) * (1 - u) + hash1D(i + 1) * u;
+  return hash1D(i, streamTag) * (1 - u) + hash1D(i + 1, streamTag) * u;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -24,12 +92,12 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 
 /**
  * Deterministic procedural elevation curve for APEX RIDGE.
- * Starts flat at x <= 6 for clean spawn, then ramps smoothly into rolling hills,
- * jump crests, and progressive climbs without impossible vertical walls.
+ * Starts flat at x <= 4 for clean spawn, then ramps smoothly into rolling hills,
+ * jump crests, and progressive climbs parameterized cleanly by active world seed.
  */
 export function terrainHeightAt(x: number): number {
   if (x <= -10) {
-    return (Math.abs(x + 10) * 0.28);
+    return Math.abs(x + 10) * 0.28;
   }
   if (x <= 4) {
     return 0;
@@ -38,21 +106,26 @@ export function terrainHeightAt(x: number): number {
   const introBlend = smoothstep(4, 28, x);
   const diff = Math.min(1, Math.max(0, (x - 40) / 1400));
 
+  // Derive deterministic phase offsets from activeSeedUint (0 phase offset on default seed keeps baseline smooth)
+  const seedDelta = activeSeedUint === DEFAULT_SEED_UINT ? 0 : (activeSeedUint & 0xffff) / 65536;
+  const p1 = seedDelta * Math.PI * 2;
+  const p2 = ((activeSeedUint >>> 16) & 0xffff) / 65536 * Math.PI * 2;
+
   // Long macro mountain climb & valley undulation
   const macro =
-    Math.sin(x * 0.022) * (3.5 + diff * 3.4) +
-    Math.cos(x * 0.011 + 1.2) * (2.7 + diff * 2.2) +
+    Math.sin(x * 0.022 + p1) * (3.5 + diff * 3.4) +
+    Math.cos(x * 0.011 + 1.2 + p2 * 0.5) * (2.7 + diff * 2.2) +
     Math.max(0, x - 30) * 0.017;
 
   // Medium jump hills and rolling rhythm
   const medium =
-    Math.sin(x * 0.088 + 0.4) * (1.35 + diff * 0.95) +
-    (smoothNoise1D(x * 0.065) - 0.5) * (2.6 + diff * 1.75);
+    Math.sin(x * 0.088 + 0.4 + p2) * (1.35 + diff * 0.95) +
+    (smoothNoise1D(x * 0.065, 2) - 0.5) * (2.6 + diff * 1.75);
 
   // Technical off-road bumps & rock steps
   const detail =
-    Math.sin(x * 0.24) * (0.24 + diff * 0.35) +
-    (smoothNoise1D(x * 0.22 + 19.3) - 0.5) * (0.42 + diff * 0.62);
+    Math.sin(x * 0.24 + p1 * 0.7) * (0.24 + diff * 0.35) +
+    (smoothNoise1D(x * 0.22 + 19.3, 3) - 0.5) * (0.42 + diff * 0.62);
 
   return introBlend * (macro + medium + detail);
 }
@@ -88,17 +161,22 @@ export function roadSurfaceY(x: number, z: number): number {
 
 /**
  * Generates deterministic collectibles for a given chunk index.
+ * In eco-fuel mode (`fuelSpacingMultiplier >= 1.35`), fuel canisters spawn less frequently.
  */
-export function generateChunkCollectibles(chunkIndex: number): CollectibleItem[] {
+export function generateChunkCollectibles(
+  chunkIndex: number,
+  fuelSpacingMultiplier = 1
+): CollectibleItem[] {
   const items: CollectibleItem[] = [];
   if (chunkIndex < 0) return items;
 
   const startX = chunkIndex * CHUNK_WIDTH;
   const baseId = chunkIndex * 100;
+  const rng = createMulberry32(mixSeed(activeSeedUint, chunkIndex, 17));
 
   // Place 2 coin arcs per chunk (skip very early spawn x < 18)
   for (let arcIdx = 0; arcIdx < 2; arcIdx++) {
-    const centerOffset = 14 + arcIdx * 22 + (hash1D(chunkIndex * 7 + arcIdx) - 0.5) * 5;
+    const centerOffset = 14 + arcIdx * 22 + (rng() - 0.5) * 5;
     const cx = startX + centerOffset;
     if (cx < 20) continue;
 
@@ -122,9 +200,11 @@ export function generateChunkCollectibles(chunkIndex: number): CollectibleItem[]
     }
   }
 
-  // Place a reachable Fuel Canister every ~180m (chunks 3, 7, 11, 15, ...)
-  if (chunkIndex >= 3 && (chunkIndex - 3) % 4 === 0) {
-    const fx = startX + CHUNK_WIDTH * 0.52;
+  // Standard fuel every 4 chunks (~192m); Eco-Fuel mode ~35% wider spacing (every 5-6 chunks -> mod 6)
+  const stride = fuelSpacingMultiplier >= 1.3 ? 6 : 4;
+  const startChunk = fuelSpacingMultiplier >= 1.3 ? 4 : 3;
+  if (chunkIndex >= startChunk && (chunkIndex - startChunk) % stride === 0) {
+    const fx = startX + CHUNK_WIDTH * (0.44 + rng() * 0.16);
     items.push({
       id: baseId + 90,
       type: 'fuel',
@@ -150,6 +230,7 @@ export class TerrainManager {
   private readonly chunks = new Map<number, TerrainChunk>();
   private readonly textures: ProceduralTextureLibrary;
   private biomeId: BiomeId;
+  private fuelSpacingMultiplier = 1;
 
   private roadMaterial: THREE.MeshStandardMaterial;
   private shoulderMaterial: THREE.MeshStandardMaterial;
@@ -169,6 +250,11 @@ export class TerrainManager {
 
   private mountainLayers: THREE.Mesh[] = [];
   private mountainMaterials: THREE.MeshBasicMaterial[] = [];
+  private waterfallGroup: THREE.Group | null = null;
+  private waterfallTex: THREE.CanvasTexture | null = null;
+  private waterfallMat: THREE.MeshBasicMaterial | null = null;
+  private beaconGroup: THREE.Group | null = null;
+  private beaconMat: THREE.MeshBasicMaterial | null = null;
 
   constructor(textures: ProceduralTextureLibrary, initialBiome: BiomeId) {
     this.textures = textures;
@@ -324,6 +410,80 @@ export class TerrainManager {
       this.mountainMaterials.push(mat);
       this.root.add(mesh);
     }
+
+    // Monsoon mid-background animated scrolling waterfall ribbons
+    const wfCanvas = document.createElement('canvas');
+    wfCanvas.width = 128;
+    wfCanvas.height = 256;
+    const wCtx = wfCanvas.getContext('2d')!;
+    wCtx.clearRect(0, 0, 128, 256);
+    const wGrad = wCtx.createLinearGradient(0, 0, 128, 0);
+    wGrad.addColorStop(0.0, 'rgba(180,245,235,0)');
+    wGrad.addColorStop(0.22, 'rgba(190,248,238,0.55)');
+    wGrad.addColorStop(0.5, 'rgba(235,255,252,0.85)');
+    wGrad.addColorStop(0.78, 'rgba(190,248,238,0.55)');
+    wGrad.addColorStop(1.0, 'rgba(180,245,235,0)');
+    wCtx.fillStyle = wGrad;
+    wCtx.fillRect(0, 0, 128, 256);
+    for (let s = 0; s < 26; s++) {
+      const sx = 14 + ((s * 37) % 100);
+      const sy = (s * 53) % 256;
+      const sh = 26 + ((s * 19) % 44);
+      wCtx.fillStyle = s % 2 === 0 ? 'rgba(255,255,255,0.68)' : 'rgba(140,230,210,0.45)';
+      wCtx.fillRect(sx, sy, 4 + (s % 4), sh);
+      wCtx.fillRect(sx, sy - 256, 4 + (s % 4), sh);
+    }
+    this.waterfallTex = new THREE.CanvasTexture(wfCanvas);
+    this.waterfallTex.wrapS = THREE.ClampToEdgeWrapping;
+    this.waterfallTex.wrapT = THREE.RepeatWrapping;
+    this.waterfallTex.repeat.set(1, 2.2);
+    this.waterfallTex.colorSpace = THREE.SRGBColorSpace;
+
+    this.waterfallMat = new THREE.MeshBasicMaterial({
+      map: this.waterfallTex,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      fog: true,
+      side: THREE.DoubleSide,
+    });
+    this.waterfallGroup = new THREE.Group();
+    const wfOffsets = [-190, -110, -35, 42, 120, 200];
+    for (let i = 0; i < wfOffsets.length; i++) {
+      const wPlane = new THREE.Mesh(
+        new THREE.PlaneGeometry(3.2 + (i % 2) * 1.4, 46),
+        this.waterfallMat
+      );
+      wPlane.position.set(wfOffsets[i], -6, 0.4);
+      this.waterfallGroup.add(wPlane);
+    }
+    this.waterfallGroup.visible = Boolean(biome.hasWaterfalls);
+    this.mountainLayers[2].add(this.waterfallGroup);
+
+    // Cyber-canyon glowing horizon beacon spires
+    this.beaconMat = new THREE.MeshBasicMaterial({
+      color: 0xf2d7ee,
+      transparent: true,
+      opacity: 0.65,
+      fog: true,
+    });
+    this.beaconGroup = new THREE.Group();
+    const spireOffsets = [-210, -125, -45, 38, 118, 195];
+    for (let i = 0; i < spireOffsets.length; i++) {
+      const spire = new THREE.Mesh(
+        new THREE.BoxGeometry(0.95, 22 + (i % 3) * 8, 0.95),
+        this.beaconMat
+      );
+      spire.position.set(spireOffsets[i], 14, 0.35);
+      const tip = new THREE.Mesh(
+        new THREE.OctahedronGeometry(1.15, 0),
+        this.beaconMat
+      );
+      tip.position.set(spireOffsets[i], 26 + (i % 3) * 8, 0.35);
+      this.beaconGroup.add(spire, tip);
+    }
+    this.beaconGroup.visible = this.biomeId === 'cyber-canyon';
+    this.mountainLayers[2].add(this.beaconGroup);
   }
 
   public setBiome(biomeId: BiomeId): void {
@@ -353,6 +513,22 @@ export class TerrainManager {
 
     for (let i = 0; i < this.mountainMaterials.length; i++) {
       this.mountainMaterials[i].color.set(biome.mountainColors[i]);
+    }
+    if (this.waterfallGroup) {
+      this.waterfallGroup.visible = Boolean(biome.hasWaterfalls);
+    }
+    if (this.beaconGroup) {
+      this.beaconGroup.visible = biomeId === 'cyber-canyon';
+    }
+    // Rebuild chunks so trackside flora/rocks reflect new biome silhouette cleanly
+    this.resetCollectibles();
+  }
+
+  public setFuelSpacing(mult: number): void {
+    const clamped = Math.max(0.5, mult);
+    if (Math.abs(clamped - this.fuelSpacingMultiplier) > 0.01) {
+      this.fuelSpacingMultiplier = clamped;
+      this.resetCollectibles();
     }
   }
 
@@ -404,10 +580,14 @@ export class TerrainManager {
     const baseY = terrainHeightAt(vehicleX) * 0.35;
     for (let i = 0; i < this.mountainLayers.length; i++) {
       const m = this.mountainLayers[i];
-      // Snap in large steps? No, shift mesh X by vehicleX * parallax and keep seamless
       const p = parallaxScales[i];
       m.position.x = vehicleX * p + (Math.floor((vehicleX * (1 - p)) / 240) * 240);
       m.position.y = baseY - 2;
+    }
+
+    // Animate scrolling waterfalls in Monsoon Highlands
+    if (this.waterfallTex && this.waterfallGroup?.visible) {
+      this.waterfallTex.offset.y = (timeSec * 0.65) % 1;
     }
   }
 
@@ -600,12 +780,13 @@ export class TerrainManager {
     cliffMesh.receiveShadow = true;
     group.add(cliffMesh);
 
-    // 4. Trackside Composite 3D Trees, Boulders & Distance Mileposts
+    // 4. Trackside Composite 3D Trees, Boulders & Distance Mileposts (deterministic per active seed)
+    const propRng = createMulberry32(mixSeed(activeSeedUint, chunkIndex, 29));
     for (let i = 0; i < 6; i++) {
-      const h = hash1D(chunkIndex * 31 + i * 13);
+      const h = propRng();
       const px = startX + 4 + i * 7.5 + h * 3.5;
       const py = terrainHeightAt(px);
-      const pz = -5.6 - hash1D(chunkIndex * 19 + i) * 7.2;
+      const pz = -5.6 - propRng() * 7.2;
 
       if (h > 0.28) {
         const tree = this.buildCompositeTree(0.85 + h * 0.75);
@@ -630,7 +811,7 @@ export class TerrainManager {
     }
 
     // 5. Collectibles (Coins & Fuel Canisters)
-    const collectibles = generateChunkCollectibles(chunkIndex);
+    const collectibles = generateChunkCollectibles(chunkIndex, this.fuelSpacingMultiplier);
     const coinMeshes = new Map<number, THREE.Group>();
     const fuelMeshes = new Map<number, THREE.Group>();
 
@@ -662,6 +843,29 @@ export class TerrainManager {
 
   private buildCompositeTree(scale: number): THREE.Group {
     const g = new THREE.Group();
+    if (this.biomeId === 'cyber-canyon') {
+      // Sculpted desert spire / agave silhouette
+      const base = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.45 * scale, 0.82 * scale, 2.2 * scale, 6),
+        this.rockMaterial
+      );
+      base.position.y = 1.1 * scale;
+      base.castShadow = true;
+      const cap = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.18 * scale, 0.52 * scale, 1.45 * scale, 6),
+        this.foliageSecondaryMat
+      );
+      cap.position.y = 2.75 * scale;
+      cap.castShadow = true;
+      const crystal = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.42 * scale, 0),
+        this.foliagePrimaryMat
+      );
+      crystal.position.set(0.45 * scale, 0.65 * scale, 0.35 * scale);
+      g.add(base, cap, crystal);
+      return g;
+    }
+
     const trunk = new THREE.Mesh(
       new THREE.CylinderGeometry(0.14 * scale, 0.24 * scale, 1.35 * scale, 7),
       this.trunkMaterial
@@ -669,6 +873,22 @@ export class TerrainManager {
     trunk.position.y = 0.65 * scale;
     trunk.castShadow = true;
     g.add(trunk);
+
+    if (this.biomeId === 'monsoon') {
+      // Broad layered highland rainforest canopy
+      for (let t = 0; t < 3; t++) {
+        const canopy = new THREE.Mesh(
+          new THREE.DodecahedronGeometry((1.28 - t * 0.22) * scale, 0),
+          t === 2 ? this.foliageSecondaryMat : this.foliagePrimaryMat
+        );
+        canopy.scale.set(1.25, 0.62, 1.15);
+        canopy.position.set((t - 1) * 0.32 * scale, (1.75 + t * 0.72) * scale, 0);
+        canopy.castShadow = true;
+        canopy.receiveShadow = true;
+        g.add(canopy);
+      }
+      return g;
+    }
 
     for (let t = 0; t < 3; t++) {
       const tier = new THREE.Mesh(
@@ -750,5 +970,46 @@ export class TerrainManager {
     const halo = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.74, 24), this.fuelGlowMat);
     g.add(body, cap, handle, stripe, halo);
     return g;
+  }
+
+  public dispose(): void {
+    this.resetCollectibles();
+    for (const m of this.mountainLayers) {
+      this.root.remove(m);
+      m.geometry.dispose();
+    }
+    this.mountainLayers = [];
+    for (const mat of this.mountainMaterials) {
+      mat.dispose();
+    }
+    this.mountainMaterials = [];
+    if (this.waterfallGroup) {
+      this.waterfallGroup.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) (obj as THREE.Mesh).geometry.dispose();
+      });
+    }
+    if (this.beaconGroup) {
+      this.beaconGroup.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) (obj as THREE.Mesh).geometry.dispose();
+      });
+    }
+    this.waterfallTex?.dispose();
+    this.waterfallMat?.dispose();
+    this.beaconMat?.dispose();
+
+    this.roadMaterial.dispose();
+    this.shoulderMaterial.dispose();
+    this.cliffMaterial.dispose();
+    this.rockMaterial.dispose();
+    this.trunkMaterial.dispose();
+    this.foliagePrimaryMat.dispose();
+    this.foliageSecondaryMat.dispose();
+    this.coinGeo.dispose();
+    this.coinRimGeo.dispose();
+    this.coinMat.dispose();
+    this.fuelBodyGeo.dispose();
+    this.fuelMat.dispose();
+    this.fuelAccentMat.dispose();
+    this.fuelGlowMat.dispose();
   }
 }

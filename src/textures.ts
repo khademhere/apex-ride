@@ -180,7 +180,7 @@ export class ProceduralTextureLibrary {
     let emissiveCanvas: HTMLCanvasElement | null = null;
     let eCtx: CanvasRenderingContext2D | null = null;
     let eImg: ImageData | null = null;
-    if (biomeId === 'volcanic') {
+    if (biomeId === 'volcanic' || biomeId === 'cyber-canyon') {
       emissiveCanvas = document.createElement('canvas');
       emissiveCanvas.width = S;
       emissiveCanvas.height = S;
@@ -188,7 +188,16 @@ export class ProceduralTextureLibrary {
       eImg = eCtx.createImageData(S, S);
     }
 
-    const seed = biomeId === 'alpine' ? 11 : biomeId === 'volcanic' ? 37 : 73;
+    const seed =
+      biomeId === 'alpine'
+        ? 11
+        : biomeId === 'volcanic'
+          ? 37
+          : biomeId === 'cyber-canyon'
+            ? 109
+            : biomeId === 'monsoon'
+              ? 151
+              : 73;
 
     for (let y = 0; y < S; y++) {
       const v = y / S;
@@ -230,8 +239,33 @@ export class ProceduralTextureLibrary {
           sData[pIdx + 1] = Math.min(255, 34 + macro * 20 + fissure * 55);
           sData[pIdx + 2] = Math.min(255, 36 + macro * 20 + fissure * 10);
           sData[pIdx + 3] = 255;
+        } else if (biomeId === 'cyber-canyon') {
+          // Dark obsidian-basalt road surface with subtle terracotta edge grit & purple specular flecks
+          const fleck = tileNoise(u * 42, v * 42, 42, seed + 29) > 0.86 ? 1 : 0;
+          const h = macro * 0.42 + pebble * 0.25 + grit * 0.14 - rut * 0.15;
+          surfHeights[idx] = h;
+          surfRough[idx] = Math.max(0.24, Math.min(0.76, 0.56 - rut * 0.22 - fleck * 0.18 + grit * 0.08));
+
+          const edgeTerracotta = Math.max(0, Math.abs(v - 0.5) * 2 - 0.62) * 2.6;
+          sData[pIdx] = Math.min(255, 24 + macro * 18 + fleck * 44 + edgeTerracotta * 110);
+          sData[pIdx + 1] = Math.min(255, 22 + macro * 16 + fleck * 18 + edgeTerracotta * 42);
+          sData[pIdx + 2] = Math.min(255, 40 + macro * 22 + fleck * 58 + edgeTerracotta * 24);
+          sData[pIdx + 3] = 255;
+        } else if (biomeId === 'monsoon') {
+          // Rain-slicked dark peat & moss-lined highland cobblestone trail
+          const cobble = Math.sin(u * Math.PI * 16) * Math.sin(v * Math.PI * 12) * 0.12;
+          const wetStreak = fbmTiled(u * 1.2, v * 0.6, 6, 3, seed + 17);
+          const h = macro * 0.48 + pebble * 0.28 + cobble - rut * 0.22;
+          surfHeights[idx] = h;
+          surfRough[idx] = Math.max(0.12, Math.min(0.68, 0.48 - rut * 0.3 - (1 - wetStreak) * 0.16));
+
+          const mossEdge = Math.max(0, Math.abs(v - 0.5) * 2 - 0.68) * 2.4;
+          sData[pIdx] = Math.min(255, 42 + macro * 28 - rut * 12 + mossEdge * 12);
+          sData[pIdx + 1] = Math.min(255, 52 + macro * 34 - rut * 14 + mossEdge * 48);
+          sData[pIdx + 2] = Math.min(255, 44 + macro * 26 - rut * 10 + mossEdge * 22);
+          sData[pIdx + 3] = 255;
         } else {
-          // Glacial ice & compacted snow
+          // Glacial Aurora ice & compacted snow
           const icePatch = Math.max(0, Math.min(1, (macro - 0.42) * 3.2));
           const h = macro * 0.45 + grit * 0.12 + pebble * 0.12 - rut * 0.16;
           surfHeights[idx] = h;
@@ -269,6 +303,29 @@ export class ProceduralTextureLibrary {
             eImg.data[pIdx + 2] = Math.min(255, Math.round(lavaVein * 12));
             eImg.data[pIdx + 3] = 255;
           }
+        } else if (biomeId === 'cyber-canyon') {
+          // Martian terracotta / iron-oxide strata bands + faint cyber mineral veins
+          const band = Math.sin(v * Math.PI * 18 + macro * 2.5) * 0.5 + 0.5;
+          const cyberVein = vein < 0.018 ? Math.pow((0.018 - vein) / 0.018, 1.4) : 0;
+          cData[pIdx] = Math.min(255, 92 + strataWave * 68 + band * 34 + cyberVein * 110);
+          cData[pIdx + 1] = Math.min(255, 38 + strataWave * 26 + band * 18 + cyberVein * 45);
+          cData[pIdx + 2] = Math.min(255, 26 + strataWave * 16 + cyberVein * 145);
+          cData[pIdx + 3] = 255;
+          if (eImg) {
+            eImg.data[pIdx] = Math.min(255, Math.round(cyberVein * 180));
+            eImg.data[pIdx + 1] = Math.min(255, Math.round(cyberVein * 80));
+            eImg.data[pIdx + 2] = Math.min(255, Math.round(cyberVein * 165));
+            eImg.data[pIdx + 3] = 255;
+          }
+        } else if (biomeId === 'monsoon') {
+          // Wet slate & moss strata with vertical water drainage streaks
+          const waterStreak = fbmTiled(u * 4.0, v * 0.35, 8, 3, seed + 83);
+          const mossBand = Math.max(0, 1 - v * 2.8) * 0.6 + strataWave * 0.25;
+          cliffHeights[idx] -= waterStreak * 0.14;
+          cData[pIdx] = Math.min(255, 24 + rockGrain * 26 + mossBand * 16 - waterStreak * 8);
+          cData[pIdx + 1] = Math.min(255, 52 + rockGrain * 34 + mossBand * 48 - waterStreak * 10);
+          cData[pIdx + 2] = Math.min(255, 42 + rockGrain * 28 + mossBand * 22 - waterStreak * 8);
+          cData[pIdx + 3] = 255;
         } else {
           cData[pIdx] = Math.min(255, 42 + strataWave * 38 + rockGrain * 35);
           cData[pIdx + 1] = Math.min(255, 68 + strataWave * 48 + rockGrain * 38);
@@ -415,5 +472,24 @@ export class ProceduralTextureLibrary {
       brushedMetalRoughness: createGrayTexture(brushedRough, S, this.anisotropy),
       contactShadow,
     };
+  }
+
+  public dispose(): void {
+    for (const bt of this.biomeCache.values()) {
+      bt.surfaceAlbedo.dispose();
+      bt.surfaceNormal.dispose();
+      bt.surfaceRoughness.dispose();
+      bt.cliffAlbedo.dispose();
+      bt.cliffNormal.dispose();
+      bt.cliffEmissive?.dispose();
+    }
+    this.biomeCache.clear();
+    this.vehicle.tireAlbedo.dispose();
+    this.vehicle.tireNormal.dispose();
+    this.vehicle.carbonAlbedo.dispose();
+    this.vehicle.carbonNormal.dispose();
+    this.vehicle.carbonRoughness.dispose();
+    this.vehicle.brushedMetalRoughness.dispose();
+    this.vehicle.contactShadow.dispose();
   }
 }

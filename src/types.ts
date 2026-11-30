@@ -1,5 +1,10 @@
-export type BiomeId = 'alpine' | 'volcanic' | 'glacial';
-export type VehicleId = 'trophy' | 'buggy' | 'crawler';
+export type BiomeId = 'alpine' | 'volcanic' | 'aurora' | 'cyber-canyon' | 'monsoon';
+export type VehicleId =
+  | 'baja-truck'
+  | 'rally-buggy'
+  | 'armored-6x6'
+  | 'cyber-rover'
+  | 'sand-rail';
 export type CameraMode = 'action' | 'chase' | 'side' | 'director';
 export type GraphicsPreset = 'high' | 'ultra' | 'cinema';
 export type ResolutionScale = 1.0 | 1.5 | 2.0;
@@ -9,6 +14,29 @@ export type UpgradeStatKey = 'engine' | 'suspension' | 'tires' | 'turbo';
 export type ReplayCameraMode = 'recorded' | CameraMode;
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 export type GameOverReason = 'wreck' | 'fuel' | null;
+
+export type DrivetrainType = 'combustion' | 'ev' | 'twin-turbo';
+export type PaintFinishId =
+  | 'gloss-clearcoat'
+  | 'satin-metallic'
+  | 'matte-carbon'
+  | 'anodized-chrome';
+export type RimFinishId = 'brushed-alloy' | 'gold-bronze' | 'gloss-black' | 'neon-trim';
+export type HeadlightTintId = 'rally-amber' | 'xenon-white' | 'ice-cyan' | 'neon-violet';
+
+export interface VehicleLivery {
+  bodyColor: string;
+  paintFinish: PaintFinishId;
+  rimFinish: RimFinishId;
+  headlightTint: HeadlightTintId;
+  underglowEnabled: boolean;
+  underglowColor: string;
+}
+
+export type LiverySaveData = {
+  version: 1;
+  vehicles: Record<VehicleId, VehicleLivery>;
+};
 
 export type VehicleUpgrades = Record<UpgradeStatKey, number>;
 
@@ -31,6 +59,23 @@ export interface UpgradeMultipliers {
   nitroRegenMult: number;
 }
 
+export function normalizeBiomeId(raw: unknown): BiomeId {
+  if (raw === 'glacial' || raw === 'aurora') return 'aurora';
+  if (raw === 'volcanic') return 'volcanic';
+  if (raw === 'cyber-canyon') return 'cyber-canyon';
+  if (raw === 'monsoon') return 'monsoon';
+  return 'alpine';
+}
+
+export function normalizeVehicleId(raw: unknown): VehicleId {
+  if (raw === 'trophy' || raw === 'baja-truck') return 'baja-truck';
+  if (raw === 'buggy' || raw === 'rally-buggy') return 'rally-buggy';
+  if (raw === 'crawler' || raw === 'armored-6x6') return 'armored-6x6';
+  if (raw === 'cyber-rover') return 'cyber-rover';
+  if (raw === 'sand-rail') return 'sand-rail';
+  return 'baja-truck';
+}
+
 export type AIStateLabel =
   | 'CRUISE'
   | 'MOMENTUM CHARGE'
@@ -39,6 +84,7 @@ export type AIStateLabel =
   | 'FUEL TARGET'
   | 'FULL SEND'
   | 'TIP RECOVERY'
+  | 'BRIDGE CROSS'
   | `RUN-UP BACKUP (${number}/3)`
   | 'MANUAL';
 
@@ -73,8 +119,9 @@ export interface BiomeConfig {
   rockColor: string;
   dustColor: string;
   ambientParticleColor: string;
-  ambientParticleMode: 'pollen' | 'embers' | 'snow';
+  ambientParticleMode: 'pollen' | 'embers' | 'snow' | 'dust-motes' | 'rain';
   hasAurora: boolean;
+  hasWaterfalls?: boolean;
   isNight: boolean;
 }
 
@@ -83,6 +130,7 @@ export interface WheelSpec {
   localX: number;
   localY: number;
   radius: number;
+  widthScale?: number;
   restLength: number;
   maxCompression: number;
   stiffness: number;
@@ -94,6 +142,7 @@ export interface VehicleSpec {
   id: VehicleId;
   name: string;
   tagline: string;
+  drivetrain: DrivetrainType;
   mass: number;
   inertia: number;
   paintColor: string;
@@ -198,6 +247,146 @@ export interface TelemetrySnapshot {
   replayMinOffsetSec: number;
   replayCameraMode: ReplayCameraMode;
   replayFromGameOver: boolean;
+  // Prompt 8 additions
+  wearLevel: number;
+  wetnessLevel: number;
+  wearKind: WearKind;
+  casEnabled: boolean;
+  audioMixer: AudioMixerConfig;
+  // Prompt 9 additions
+  gameMode: GameModeId;
+  seedCode: string;
+  sprintElapsedSec: number;
+  sprintFinished: boolean;
+  sprintMedal: MedalTier;
+  sprintBestSec: number | null;
+  sprintSplits: SprintSplit[];
+  ecoEfficiencyMPerPct: number;
+  fuelBurnedTotalPct: number;
+  combo: ComboState;
+  activeToast: ToastNotification | null;
+}
+
+export type WearKind = 'mud' | 'ash' | 'canyon-dust' | 'frost';
+
+export interface WearTelemetry {
+  wearLevel: number;
+  wetnessLevel: number;
+  kind: WearKind;
+}
+
+export interface PostFxConfig {
+  casEnabled: boolean;
+  casStrength: number;
+  vignetteIntensity: number;
+  filmGrainIntensity: number;
+  anamorphicIntensity: number;
+}
+
+export interface AudioMixerConfig {
+  version: 1;
+  master: number; // 0..1
+  sfx: number; // 0..1
+  ambient: number; // 0..1
+  muted: boolean;
+}
+
+export type GameModeId = 'endless' | 'time-attack' | 'eco-fuel';
+export type MedalTier = 'none' | 'bronze' | 'silver' | 'gold' | 'platinum';
+
+export type StuntType =
+  | 'BIG_AIR'
+  | 'FRONT_FLIP'
+  | 'BACK_FLIP'
+  | 'PERFECT_TOUCHDOWN'
+  | 'BRIDGE_FLYER'
+  | 'WRECKING_BALL'
+  | 'CLOSE_CALL';
+
+export interface StuntEvent {
+  type: StuntType;
+  label: string;
+  basePoints: number;
+  baseCoins: number;
+  nitroGain: number;
+  timestamp: number;
+}
+
+export interface ComboState {
+  active: boolean;
+  multiplier: number;
+  maxMultiplier: number;
+  chainCount: number;
+  timer: number;
+  maxTimer: number;
+  bankCoins: number;
+  totalStuntPoints: number;
+  recentStunts: StuntEvent[];
+  lastBankBanner: string;
+  lastBankAge: number;
+}
+
+export interface SprintSplit {
+  gateMeters: 250 | 500 | 750 | 1000;
+  elapsedSec: number;
+  deltaSec: number | null;
+}
+
+export interface TimeAttackRecord {
+  bestTimeSec: number;
+  medal: MedalTier;
+  splits: number[];
+  vehicleId: VehicleId;
+  seedCode: string;
+}
+
+export type AchievementId =
+  | 'first-milestone'
+  | 'ridge-conqueror'
+  | 'apex-legend'
+  | 'zero-gravity'
+  | 'acrobat'
+  | 'butter-landing'
+  | 'bridge-runner'
+  | 'demolition-crew'
+  | 'gold-sprinter'
+  | 'world-traveler'
+  | 'master-mechanic'
+  | 'shutterbug';
+
+export interface AchievementDef {
+  id: AchievementId;
+  title: string;
+  description: string;
+  target: number;
+  badgeColor: string;
+}
+
+export interface AchievementProgressItem {
+  unlocked: boolean;
+  progress: number;
+  unlockedAt: number | null;
+}
+
+export interface ToastNotification {
+  id: number;
+  kind: 'achievement' | 'combo' | 'mode';
+  title: string;
+  subtitle: string;
+  accent: string;
+}
+
+export interface ChallengeProgressSave {
+  version: 1;
+  seedCode: string;
+  lastMode: GameModeId;
+  sprintRecords: Partial<Record<string, TimeAttackRecord>>;
+  ecoBestByBiome: Record<BiomeId, number>;
+  visitedBiomes: BiomeId[];
+  achievements: Record<AchievementId, AchievementProgressItem>;
+  totalPropsShattered: number;
+  totalBridgesCrossed: number;
+  totalFlips: number;
 }
 
 export type TelemetrySurfaceTag = 'DRY' | 'WET' | 'ICE' | 'AIR';
@@ -309,8 +498,8 @@ export const BIOMES: Record<BiomeId, BiomeConfig> = {
     hasAurora: false,
     isNight: true,
   },
-  glacial: {
-    id: 'glacial',
+  aurora: {
+    id: 'aurora',
     name: 'Glacial Aurora Pass',
     subtitle: 'Arctic ice ridges beneath shimmering aurora curtains',
     skyZenith: '#050d1c',
@@ -344,13 +533,85 @@ export const BIOMES: Record<BiomeId, BiomeConfig> = {
     hasAurora: true,
     isNight: true,
   },
+  'cyber-canyon': {
+    id: 'cyber-canyon',
+    name: 'Cyber-Neon Red Rock Canyon',
+    subtitle: 'Terracotta mesa gorges & obsidian basalt under neon dusk',
+    skyZenith: '#0E103D',
+    skyHorizon: '#69306D',
+    sunColor: '#F2D7EE',
+    sunElevation: 0.16,
+    sunAzimuth: 0.52,
+    fogColor: '#422052',
+    fogDensity: 0.0049,
+    keyLightColor: '#F2D7EE',
+    keyLightIntensity: 2.45,
+    hemiSkyColor: '#A5668B',
+    hemiGroundColor: '#3a1b18',
+    hemiIntensity: 0.96,
+    rimLightColor: '#c084fc',
+    rimLightIntensity: 2.0,
+    surfaceTint: '#252438',
+    surfaceRoughnessBase: 0.46,
+    shoulderColor: '#9e472b',
+    cliffBaseColor: '#5c2618',
+    cliffStrataColor: '#b34c29',
+    emissiveColor: '#A5668B',
+    emissiveIntensity: 0.72,
+    mountainColors: ['#3b1d45', '#512442', '#3a1a28', '#22111d'],
+    foliagePrimary: '#69306D',
+    foliageSecondary: '#c45a36',
+    rockColor: '#7a3322',
+    dustColor: '#d87c54',
+    ambientParticleColor: '#ffb570',
+    ambientParticleMode: 'dust-motes',
+    hasAurora: false,
+    isNight: true,
+  },
+  monsoon: {
+    id: 'monsoon',
+    name: 'Emerald Monsoon Highlands',
+    subtitle: 'Rain-drenched moss cliffs, waterfalls & slick peat tracks',
+    skyZenith: '#0B2420',
+    skyHorizon: '#2D6A4F',
+    sunColor: '#95D5B2',
+    sunElevation: 0.22,
+    sunAzimuth: -0.32,
+    fogColor: '#1b4332',
+    fogDensity: 0.0062,
+    keyLightColor: '#b7e4c7',
+    keyLightIntensity: 2.25,
+    hemiSkyColor: '#52b788',
+    hemiGroundColor: '#12261c',
+    hemiIntensity: 1.05,
+    rimLightColor: '#74c69d',
+    rimLightIntensity: 1.65,
+    surfaceTint: '#484f46',
+    surfaceRoughnessBase: 0.34,
+    shoulderColor: '#2d6a4f',
+    cliffBaseColor: '#1b4332',
+    cliffStrataColor: '#3c5e4c',
+    emissiveColor: '#000000',
+    emissiveIntensity: 0.0,
+    mountainColors: ['#1b4332', '#143628', '#0e291e', '#091c14'],
+    foliagePrimary: '#1b4332',
+    foliageSecondary: '#40916c',
+    rockColor: '#2f3d36',
+    dustColor: '#6f8572',
+    ambientParticleColor: '#b8f2e6',
+    ambientParticleMode: 'rain',
+    hasAurora: false,
+    hasWaterfalls: true,
+    isNight: false,
+  },
 };
 
 export const VEHICLES: Record<VehicleId, VehicleSpec> = {
-  trophy: {
-    id: 'trophy',
+  'baja-truck': {
+    id: 'baja-truck',
     name: 'Baja Trophy Truck',
     tagline: 'Long-travel coilovers · Balanced torque & suspension',
+    drivetrain: 'combustion',
     mass: 1.0,
     inertia: 1.75,
     paintColor: '#e84a27',
@@ -404,10 +665,11 @@ export const VEHICLES: Record<VehicleId, VehicleSpec> = {
       },
     ],
   },
-  buggy: {
-    id: 'buggy',
+  'rally-buggy': {
+    id: 'rally-buggy',
     name: 'Carbon Rally Buggy',
     tagline: 'Ultralight chromoly frame · Agile mid-air rotation',
+    drivetrain: 'combustion',
     mass: 0.78,
     inertia: 1.18,
     paintColor: '#0ea5e9',
@@ -461,10 +723,11 @@ export const VEHICLES: Record<VehicleId, VehicleSpec> = {
       },
     ],
   },
-  crawler: {
-    id: 'crawler',
+  'armored-6x6': {
+    id: 'armored-6x6',
     name: '6×6 Armored Crawler',
     tagline: 'Triple independent axles · Relentless hill-climb grip',
+    drivetrain: 'combustion',
     mass: 1.62,
     inertia: 3.1,
     paintColor: '#4b5c43',
@@ -525,6 +788,126 @@ export const VEHICLES: Record<VehicleId, VehicleSpec> = {
         maxCompression: 0.42,
         stiffness: 98,
         damping: 11.6,
+        driven: true,
+      },
+    ],
+  },
+  'cyber-rover': {
+    id: 'cyber-rover',
+    name: 'Cyber-Rover Electric 4×4',
+    tagline: 'Flat 0-RPM EV torque · Cantilevered rockers & regen',
+    drivetrain: 'ev',
+    mass: 0.92,
+    inertia: 1.56,
+    paintColor: '#312e81',
+    accentColor: '#22d3ee',
+    rimColor: '#cbd5e1',
+    caliperColor: '#06b6d4',
+    engineTorque: 27.2,
+    brakeTorque: 29.0,
+    maxSpeed: 33.5,
+    airPitchTorque: 5.5,
+    tireGrip: 1.39,
+    fuelCapacity: 105,
+    fuelBurnIdle: 0.25,
+    fuelBurnThrottle: 1.8,
+    chassisWidth: 2.08,
+    chassisLength: 4.1,
+    chassisHeight: 1.04,
+    roofLocalPoints: [
+      { x: -0.45, y: 1.06 },
+      { x: 0.25, y: 1.08 },
+      { x: -1.68, y: 0.72 },
+    ],
+    bumperLocalPoints: [
+      { x: 2.04, y: 0.08 },
+      { x: 1.94, y: 0.34 },
+      { x: -2.02, y: 0.1 },
+      { x: -1.94, y: 0.42 },
+    ],
+    wheels: [
+      {
+        id: 'rear',
+        localX: -1.44,
+        localY: -0.22,
+        radius: 0.52,
+        widthScale: 1.08,
+        restLength: 0.50,
+        maxCompression: 0.41,
+        stiffness: 82,
+        damping: 9.2,
+        driven: true,
+      },
+      {
+        id: 'front',
+        localX: 1.44,
+        localY: -0.22,
+        radius: 0.52,
+        widthScale: 1.08,
+        restLength: 0.50,
+        maxCompression: 0.41,
+        stiffness: 84,
+        damping: 9.4,
+        driven: true,
+      },
+    ],
+  },
+  'sand-rail': {
+    id: 'sand-rail',
+    name: 'Twin-Turbo Sand Rail Monster',
+    tagline: 'Staggered paddle tires · Explosive mid-RPM turbo surge',
+    drivetrain: 'twin-turbo',
+    mass: 0.78,
+    inertia: 1.24,
+    paintColor: '#d946ef',
+    accentColor: '#facc15',
+    rimColor: '#e2e8f0',
+    caliperColor: '#f43f5e',
+    engineTorque: 31.2,
+    brakeTorque: 24.5,
+    maxSpeed: 37.5,
+    airPitchTorque: 6.15,
+    tireGrip: 1.34,
+    fuelCapacity: 100,
+    fuelBurnIdle: 0.45,
+    fuelBurnThrottle: 2.2,
+    chassisWidth: 2.12,
+    chassisLength: 4.05,
+    chassisHeight: 1.02,
+    roofLocalPoints: [
+      { x: -0.52, y: 1.04 },
+      { x: 0.36, y: 0.98 },
+      { x: -1.62, y: 0.66 },
+    ],
+    bumperLocalPoints: [
+      { x: 1.98, y: 0.06 },
+      { x: 1.78, y: 0.25 },
+      { x: -2.04, y: 0.14 },
+      { x: -1.9, y: 0.42 },
+    ],
+    wheels: [
+      {
+        id: 'rear',
+        localX: -1.42,
+        localY: -0.24,
+        radius: 0.59,
+        widthScale: 1.55,
+        restLength: 0.54,
+        maxCompression: 0.44,
+        stiffness: 76,
+        damping: 8.6,
+        driven: true,
+      },
+      {
+        id: 'front',
+        localX: 1.46,
+        localY: -0.20,
+        radius: 0.44,
+        widthScale: 0.65,
+        restLength: 0.52,
+        maxCompression: 0.42,
+        stiffness: 70,
+        damping: 7.9,
         driven: true,
       },
     ],
