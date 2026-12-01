@@ -1,5 +1,6 @@
 import {
   AIStateLabel,
+  AiPersonalityId,
   BiomeId,
   CollectibleItem,
   LookAheadSample,
@@ -30,6 +31,10 @@ export function classifyWheelSurface(
   return 'DRY';
 }
 
+export interface ExtendedProTelemetryFrame extends ProTelemetryFrame {
+  aiPersonality?: AiPersonalityId;
+}
+
 export function buildProTelemetryFrame(
   physics: VehiclePhysics,
   ai: PredictiveAutoplay,
@@ -37,8 +42,9 @@ export function buildProTelemetryFrame(
   biomeId: BiomeId,
   weatherDynamic: boolean,
   collectibles: readonly CollectibleItem[],
-  lookAheadScratch?: LookAheadSample[]
-): ProTelemetryFrame {
+  lookAheadScratch?: LookAheadSample[],
+  aiPersonality?: AiPersonalityId
+): ExtendedProTelemetryFrame {
   const axles: ProAxleTelemetry[] = [];
   let maxSlip = 0;
   let anyIce = false;
@@ -109,6 +115,7 @@ export function buildProTelemetryFrame(
     vehicleY: physics.y,
     vehicleAngle: physics.angle,
     aiState,
+    aiPersonality,
     lookAhead,
     upcomingFuels,
   };
@@ -194,7 +201,7 @@ export class ProTelemetryHud {
   }
 
   public update(
-    frame: ProTelemetryFrame | null,
+    frame: ExtendedProTelemetryFrame | null,
     dt: number,
     resolutionScale: ResolutionScale,
     shouldRender: boolean
@@ -236,7 +243,7 @@ export class ProTelemetryHud {
     this.draw(frame);
   }
 
-  private draw(frame: ProTelemetryFrame): void {
+  private draw(frame: ExtendedProTelemetryFrame): void {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, PANEL_CSS_W, PANEL_CSS_H);
 
@@ -497,7 +504,7 @@ export class ProTelemetryHud {
 
   private drawLookAheadRadar(
     ctx: CanvasRenderingContext2D,
-    frame: ProTelemetryFrame,
+    frame: ExtendedProTelemetryFrame,
     x: number,
     y: number,
     w: number,
@@ -617,7 +624,15 @@ export class ProTelemetryHud {
     ctx.font = '700 8px Inter, system-ui, sans-serif';
     ctx.fillStyle = '#64748b';
     ctx.textAlign = 'left';
-    ctx.fillText('-6m', rx, y + h);
+    const persTag =
+      frame.aiPersonality === 'stunt-showman'
+        ? 'AI: STUNT'
+        : frame.aiPersonality === 'speedrunner'
+          ? 'AI: SPEED'
+          : frame.aiPersonality === 'safe-explorer'
+            ? 'AI: SAFE'
+            : '-6m';
+    ctx.fillText(persTag, rx, y + h);
     ctx.textAlign = 'right';
     ctx.fillText('+48m LOOKAHEAD', rx + rw, y + h);
   }

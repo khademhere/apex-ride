@@ -11,7 +11,11 @@ import {
   terrainHeightAt,
   terrainSlopeAt,
 } from './terrain';
-import { FIXED_DT, VehiclePhysics } from './physics';
+import {
+  FIXED_DT,
+  VehiclePhysics,
+  solveSoftContactPair,
+} from './physics';
 import { PredictiveAutoplay } from './autoplay';
 import { computeTrackStampPlacement } from './tireTracks';
 import { getWetPatchSpansForChunk, isPointOnWetPatch } from './weather';
@@ -53,6 +57,19 @@ import {
   computeMedalForTime,
   sanitizeChallengeSave,
 } from './challenges';
+import {
+  resolveDrivingKeyAction,
+  sanitizeUserPrefs,
+} from './diagnostics';
+import {
+  analyzeBenchmarkMetrics,
+  recommendAutoTuneSettings,
+} from './benchmark';
+import {
+  evaluateSlipstreamCandidate,
+  pickRivalVehicles,
+  sanitizePackConfig,
+} from './rivals';
 
 test('terrain height curve starts flat at spawn and maintains driveable slopes', () => {
   assert.equal(terrainHeightAt(0), 0);
@@ -813,3 +830,182 @@ test('ChallengeStore handles Sprint medals, Eco-Fuel, all 12 achievements, toast
   }
   assert.equal(store.getActiveToast(), null, 'Sequential toast queue drains cleanly');
 });
+
+test('resolveDrivingKeyAction enforces conflict-free keybinds and sanitize helpers clamp corrupt data', () => {
+  assert.equal(resolveDrivingKeyAction('KeyA', 'a'), 'brake');
+  assert.equal(resolveDrivingKeyAction('KeyS', 's'), 'brake');
+  assert.equal(resolveDrivingKeyAction('ArrowLeft', 'ArrowLeft'), 'brake');
+  assert.equal(resolveDrivingKeyAction('ArrowDown', 'ArrowDown'), 'brake');
+  assert.equal(resolveDrivingKeyAction('KeyE', 'e'), 'autoplay-toggle');
+  assert.equal(resolveDrivingKeyAction('Tab', 'Tab'), 'autoplay-toggle');
+  assert.equal(resolveDrivingKeyAction('KeyQ', 'q'), 'lean-up');
+  assert.equal(resolveDrivingKeyAction('Slash', '?'), 'controls');
+  assert.equal(resolveDrivingKeyAction('Escape', 'Escape'), 'escape');
+
+  const prefsNull = sanitizeUserPrefs(null);
+  assert.equal(prefsNull.skipIntroScreen, false);
+  assert.equal(prefsNull.showGpuMemory, false);
+  assert.equal(prefsNull.aiPersonality, 'stunt-showman');
+
+  const prefsBad = sanitizeUserPrefs({
+    skipIntroScreen: true,
+    showGpuMemory: 'yes',
+    aiPersonality: 'reckless-ai',
+  });
+  assert.equal(prefsBad.skipIntroScreen, true);
+  assert.equal(prefsBad.showGpuMemory, false);
+  assert.equal(prefsBad.aiPersonality, 'stunt-showman');
+
+  const prefsValid = sanitizeUserPrefs({
+    skipIntroScreen: true,
+    showGpuMemory: true,
+    aiPersonality: 'speedrunner',
+  });
+  assert.equal(prefsValid.aiPersonality, 'speedrunner');
+  assert.equal(prefsValid.showGpuMemory, true);
+
+  const packBad = sanitizePackConfig({
+    rivalCount: 99,
+    collisionMode: 'ramming',
+    pacingMode: 'rubberband',
+    showRivalTags: 123,
+  });
+  assert.equal(packBad.rivalCount, 3);
+  assert.equal(packBad.collisionMode, 'parallel-lanes');
+  assert.equal(packBad.pacingMode, 'close-pack');
+  assert.equal(packBad.showRivalTags, true);
+
+  const packValid = sanitizePackConfig({
+    rivalCount: 2,
+    collisionMode: 'same-lane-contact',
+    pacingMode: 'pure-sim',
+    showRivalTags: false,
+  });
+  assert.equal(packValid.rivalCount, 2);
+  assert.equal(packValid.collisionMode, 'same-lane-contact');
+  assert.equal(packValid.pacingMode, 'pure-sim');
+  assert.equal(packValid.showRivalTags, false);
+});
+
+test('benchmark analytics compute accurate percentiles, 120-pt sparkline, and auto-tune recommendations', () => {
+  const samples = new Float32Array(1000);
+  for (let i = 0; i < 985; i++) samples[i] = 16.0; // ~62.5 FPS
+  for (let i = 985; i < 998; i++) samples[i] = 22.0; // ~45.45 FPS (1% low)
+  for (let i = 998; i < 1000; i++) samples[i] = 35.0; // ~28.57 FPS (0.1% low)
+
+  const report = analyzeBenchmarkMetrics(
+    samples,
+    1000,
+    58,
+    'BENCH-ULTRA',
+    'Mock Discrete GPU',
+    false,
+    'ultra',
+    1.5,
+    1920,
+    1080,
+    140,
+    250000
+  );
+  assert.equal(report.sparklineFps.length, 120);
+  assert.ok(report.avgFps > 60 && report.avgFps < 64);
+  assert.ok(report.onePercentLowFps >= 45 && report.onePercentLowFps <= 46);
+  assert.ok(report.pointOnePercentLowFps >= 28 && report.pointOnePercentLowFps <= 29);
+
+  const swRec = recommendAutoTuneSettings(65, 50, true, 'cinema', 2.0);
+  assert.equal(swRec.recommendedPreset, 'high');
+  assert.equal(swRec.recommendedScale, 1.0);
+
+  const gpuFastRec = recommendAutoTuneSettings(110, 82, false, 'ultra', 1.0);
+  assert.equal(gpuFastRec.recommendedPreset, 'cinema');
+  assert.equal(gpuFastRec.recommendedScale, 1.5);
+});
+
+test('same-lane soft contact solver separates overlapping cars and enforces impulse cooldown', () => {
+  const carA = new VehiclePhysics('baja-truck');
+  const carB = new VehiclePhysics('rally-buggy');
+  carA.x = 0;
+  carA.y = terrainHeightAt(0) + 0.9;
+  carA.vx = 18;
+  carB.x = 3.45;
+  carB.y = terrainHeightAt(3.45) + 0.9;
+  carB.vx = 8;
+
+  const cooldowns = new Map<string, number>();
+  const first = solveSoftContactPair(carA, carB, 0, 1, cooldowns, FIXED_DT);
+  assert.equal(first.collided, true);
+  assert.ok(first.impulse > 0.35 && first.impulse <= 6.5);
+  assert.ok(carB.x - carA.x > 3.45, 'Cars separate along normal');
+  assert.ok(carA.vx < 18 && carB.vx > 8, 'Momentum exchanged cleanly');
+
+  // Immediate next step inside 0.18s cooldown must not fire duplicate contact event
+  carB.x = carA.x + 3.4;
+  carA.vx = 16;
+  carB.vx = 10;
+  const second = solveSoftContactPair(carA, carB, 0, 1, cooldowns, FIXED_DT);
+  assert.equal(second.collided, false);
+});
+
+test('pickRivalVehicles, slipstream cone, multi-load bridge sag, and AI personalities work cleanly', () => {
+  const lineup = pickRivalVehicles('cyber-rover');
+  assert.equal(lineup.length, 3);
+  assert.equal(new Set(lineup).size, 3);
+  assert.ok(!lineup.includes('cyber-rover'));
+
+  const rivals = [
+    { slot: 0, name: 'APEX-1', x: 52, y: 1.5, vx: 16, wrecked: false, invulnTimer: 0 },
+    { slot: 1, name: 'VORTEX', x: 47, y: 1.5, vx: 15, wrecked: false, invulnTimer: 0 },
+    { slot: 2, name: 'KODIAK', x: 48, y: 7.0, vx: 15, wrecked: false, invulnTimer: 0 },
+  ];
+  // 40m -> VORTEX at +7m inside [3.5..16] cone beats APEX-1 at +12m; KODIAK rejected by altitude delta > 2.4m
+  const hit = evaluateSlipstreamCandidate(40, 1.5, 14, rivals);
+  assert.equal(hit.active, true);
+  assert.equal(hit.targetName, 'VORTEX');
+  assert.equal(hit.distanceMeters, 7);
+
+  // Player too slow (< 8 m/s) -> no slipstream
+  const slowMiss = evaluateSlipstreamCandidate(40, 1.5, 5, rivals);
+  assert.equal(slowMiss.active, false);
+
+  // Multi-load bridge sag lowers deckY when vehicles occupy span
+  let span = null;
+  for (let c = 1; c < 10; c++) {
+    span = getBridgeSpanForChunk(c);
+    if (span) break;
+  }
+  assert.ok(span !== null);
+  const midX = (span.startX + span.endX) * 0.5;
+  const emptyDeck = evaluateBridgeDeckAt(span, midX, []);
+  const loadedDeck = evaluateBridgeDeckAt(span, midX, [
+    { x: midX - 1.5, weight: 1.4 },
+    { x: midX + 1.0, weight: 1.8 },
+  ]);
+  assert.ok(loadedDeck.deckY < emptyDeck.deckY, 'Multi-car load sags bridge deck');
+
+  // All 3 AI personalities compute finite controls and stunt-showman vs safe-explorer react to slipstream
+  const physA = new VehiclePhysics('baja-truck');
+  physA.x = 25;
+  physA.vx = 18;
+  physA.groundedCount = 2;
+  physA.groundedWheelCount = 2;
+  physA.totalWheelCount = 2;
+  const aiStunt = new PredictiveAutoplay();
+  const aiSafe = new PredictiveAutoplay();
+  const aiSpeed = new PredictiveAutoplay();
+
+  const outStunt = aiStunt.compute(physA, [], FIXED_DT, false, 'stunt-showman', {
+    inSlipstream: true,
+    slipstreamCharge: 0.9,
+  });
+  const outSafe = aiSafe.compute(physA, [], FIXED_DT, false, 'safe-explorer');
+  const outSpeed = aiSpeed.compute(physA, [], FIXED_DT, false, 'speedrunner', {
+    inSlipstream: true,
+    slipstreamCharge: 0.9,
+  });
+
+  assert.equal(outStunt.stateLabel, 'SLIPSTREAM PASS');
+  assert.equal(outSpeed.stateLabel, 'SLIPSTREAM PASS');
+  assert.ok(Number.isFinite(outSafe.input.throttle));
+  assert.ok(Number.isFinite(outStunt.input.lean));
+});
+

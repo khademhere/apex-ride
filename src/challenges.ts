@@ -228,6 +228,7 @@ export class ChallengeStore {
   public sprintFinished = false;
   public sprintMedal: MedalTier = 'none';
   public sprintSplits: SprintSplit[] = [];
+  public bridgesCrossedRun = 0;
 
   // Sequential toast queue
   private toastSeq = 1;
@@ -272,6 +273,7 @@ export class ChallengeStore {
     this.sprintFinished = false;
     this.sprintMedal = 'none';
     this.sprintSplits = [];
+    this.bridgesCrossedRun = 0;
   }
 
   public getSprintRecordKey(biomeId: BiomeId, seedCode: string): string {
@@ -415,6 +417,7 @@ export class ChallengeStore {
   }
 
   public reportBridgeCrossed(): boolean {
+    this.bridgesCrossedRun += 1;
     this.data.totalBridgesCrossed += 1;
     return this.advanceAchievement('bridge-runner', this.data.totalBridgesCrossed);
   }

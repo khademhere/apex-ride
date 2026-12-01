@@ -273,6 +273,14 @@ export class PostFxController {
     }
   }
 
+  public triggerChromaticImpulse(peakStrength: number): void {
+    const peak = Math.max(0, Math.min(0.0045, peakStrength));
+    if (peak > this.impulse.strength) {
+      this.impulse.strength = peak;
+      this.impulse.decayRate = Math.max(0.004, peak / 0.22);
+    }
+  }
+
   public beginPhotoPreview(): { vignette: number; grain: number } {
     if (!this.photoOverrideActive) {
       this.savedPhotoVignette = this.config.vignetteIntensity;

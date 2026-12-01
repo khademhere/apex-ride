@@ -205,6 +205,29 @@ export class ProceduralTextureLibrary {
     return true;
   }
 
+  public get sharedTextureSet(): ReadonlySet<THREE.Texture> {
+    const set = new Set<THREE.Texture>([
+      this.vehicle.tireAlbedo,
+      this.vehicle.tireNormal,
+      this.vehicle.carbonAlbedo,
+      this.vehicle.carbonNormal,
+      this.vehicle.carbonRoughness,
+      this.vehicle.brushedMetalRoughness,
+      this.vehicle.contactShadow,
+    ]);
+    for (const bt of this.biomeCache.values()) {
+      set.add(bt.surfaceAlbedo);
+      set.add(bt.surfaceNormal);
+      set.add(bt.surfaceRoughness);
+      set.add(bt.surfaceAO);
+      set.add(bt.cliffAlbedo);
+      set.add(bt.cliffNormal);
+      set.add(bt.cliffAO);
+      if (bt.cliffEmissive) set.add(bt.cliffEmissive);
+    }
+    return set;
+  }
+
   public getBiomeTextures(biomeId: BiomeId): BiomeTextures {
     const key = `${biomeId}:${this.biomeTexSize}`;
     const cached = this.biomeCache.get(key);

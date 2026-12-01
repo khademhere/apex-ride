@@ -1,16 +1,33 @@
 import * as THREE from 'three';
-import { ReplayCameraMode } from './types';
+import { ReplayCameraMode, ReplayRivalSnapshot } from './types';
 import { normalizeShortestAngleDelta } from './ghost';
 
 export const REPLAY_CAPACITY = 600; // 10.0 seconds at 60 Hz
 export const REPLAY_SAMPLE_HZ = 60;
 export const REPLAY_SAMPLE_DT = 1 / REPLAY_SAMPLE_HZ;
 
+function createEmptyRivalSnapshot(): ReplayRivalSnapshot {
+  return {
+    active: false,
+    vehicleId: 'baja-truck',
+    colorHex: '#38BDF8',
+    x: 0,
+    y: 1,
+    rot: 0,
+    laneZ: 0,
+    wheelCount: 2,
+    wheelOffsets: [0, 0, 0],
+    wheelSpins: [0, 0, 0],
+    nitroIntensity: 0,
+  };
+}
+
 export interface ReplayFrame {
   t: number;
   chassisX: number;
   chassisY: number;
   chassisRot: number;
+  playerLaneZ: number;
   wheelCount: number;
   wheelOffsets: [number, number, number];
   wheelSpins: [number, number, number];
@@ -32,6 +49,7 @@ export interface ReplayFrame {
   ghostWheelOffsets: [number, number, number];
   ghostWheelSpin: number;
   ghostBoost: boolean;
+  rivals: [ReplayRivalSnapshot, ReplayRivalSnapshot, ReplayRivalSnapshot];
 }
 
 function createEmptyReplayFrame(): ReplayFrame {
@@ -40,6 +58,7 @@ function createEmptyReplayFrame(): ReplayFrame {
     chassisX: 0,
     chassisY: 1,
     chassisRot: 0,
+    playerLaneZ: 0,
     wheelCount: 2,
     wheelOffsets: [0, 0, 0],
     wheelSpins: [0, 0, 0],
@@ -61,6 +80,11 @@ function createEmptyReplayFrame(): ReplayFrame {
     ghostWheelOffsets: [0, 0, 0],
     ghostWheelSpin: 0,
     ghostBoost: false,
+    rivals: [
+      createEmptyRivalSnapshot(),
+      createEmptyRivalSnapshot(),
+      createEmptyRivalSnapshot(),
+    ],
   };
 }
 
@@ -148,6 +172,7 @@ export class ReplayRingBuffer {
     out.chassisX = lerp(a.chassisX, b.chassisX);
     out.chassisY = lerp(a.chassisY, b.chassisY);
     out.chassisRot = a.chassisRot + normalizeShortestAngleDelta(a.chassisRot, b.chassisRot) * alpha;
+    out.playerLaneZ = lerp(a.playerLaneZ, b.playerLaneZ);
     out.wheelCount = a.wheelCount;
     for (let i = 0; i < 3; i++) {
       out.wheelOffsets[i] = lerp(a.wheelOffsets[i], b.wheelOffsets[i]);
@@ -172,6 +197,27 @@ export class ReplayRingBuffer {
     out.ghostRot = a.ghostRot + normalizeShortestAngleDelta(a.ghostRot, b.ghostRot) * alpha;
     out.ghostWheelSpin = lerp(a.ghostWheelSpin, b.ghostWheelSpin);
     out.ghostBoost = alpha < 0.5 ? a.ghostBoost : b.ghostBoost;
+
+    if (out.rivals && a.rivals && b.rivals) {
+      for (let i = 0; i < 3; i++) {
+        const ra = a.rivals[i];
+        const rb = b.rivals[i];
+        const ro = out.rivals[i];
+        ro.active = alpha < 0.5 ? ra.active : rb.active;
+        ro.vehicleId = ra.vehicleId;
+        ro.colorHex = ra.colorHex;
+        ro.x = lerp(ra.x, rb.x);
+        ro.y = lerp(ra.y, rb.y);
+        ro.rot = ra.rot + normalizeShortestAngleDelta(ra.rot, rb.rot) * alpha;
+        ro.laneZ = lerp(ra.laneZ, rb.laneZ);
+        ro.wheelCount = ra.wheelCount;
+        for (let w = 0; w < 3; w++) {
+          ro.wheelOffsets[w] = lerp(ra.wheelOffsets[w], rb.wheelOffsets[w]);
+          ro.wheelSpins[w] = lerp(ra.wheelSpins[w], rb.wheelSpins[w]);
+        }
+        ro.nitroIntensity = lerp(ra.nitroIntensity, rb.nitroIntensity);
+      }
+    }
     return true;
   }
 
@@ -180,6 +226,7 @@ export class ReplayRingBuffer {
     dst.chassisX = src.chassisX;
     dst.chassisY = src.chassisY;
     dst.chassisRot = src.chassisRot;
+    dst.playerLaneZ = src.playerLaneZ;
     dst.wheelCount = src.wheelCount;
     for (let i = 0; i < 3; i++) {
       dst.wheelOffsets[i] = src.wheelOffsets[i];
@@ -203,6 +250,25 @@ export class ReplayRingBuffer {
     dst.ghostRot = src.ghostRot;
     dst.ghostWheelSpin = src.ghostWheelSpin;
     dst.ghostBoost = src.ghostBoost;
+    if (dst.rivals && src.rivals) {
+      for (let i = 0; i < 3; i++) {
+        const rs = src.rivals[i];
+        const rd = dst.rivals[i];
+        rd.active = rs.active;
+        rd.vehicleId = rs.vehicleId;
+        rd.colorHex = rs.colorHex;
+        rd.x = rs.x;
+        rd.y = rs.y;
+        rd.rot = rs.rot;
+        rd.laneZ = rs.laneZ;
+        rd.wheelCount = rs.wheelCount;
+        for (let w = 0; w < 3; w++) {
+          rd.wheelOffsets[w] = rs.wheelOffsets[w];
+          rd.wheelSpins[w] = rs.wheelSpins[w];
+        }
+        rd.nitroIntensity = rs.nitroIntensity;
+      }
+    }
   }
 }
 
@@ -392,6 +458,23 @@ export class ReplayController {
       this.offsetSec = this.buffer.getMinOffsetSec();
     }
     this.playing = !this.playing;
+    this.syncControlsUi();
+    this.cb.onStateChange();
+  }
+
+  public setSpeed(speed: 0.25 | 0.5 | 1.0): void {
+    if (!this.active) return;
+    this.speed = speed;
+    this.syncControlsUi();
+    this.cb.onStateChange();
+  }
+
+  public stepPausedFrames(deltaFrames: number): void {
+    if (!this.active) return;
+    this.playing = false;
+    const minOff = this.buffer.getMinOffsetSec();
+    this.offsetSec = Math.max(minOff, Math.min(0, this.offsetSec + deltaFrames * REPLAY_SAMPLE_DT));
+    this.buffer.sampleAtOffset(this.offsetSec, this.sampledFrame);
     this.syncControlsUi();
     this.cb.onStateChange();
   }

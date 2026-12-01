@@ -28,17 +28,20 @@ export interface PhotoModeDeps {
   onPhotoPostFxChange?: (vignette: number, grain: number) => void;
   onPhotoPostFxExit?: () => void;
   onPhotoCaptured?: () => void;
+  onCycleFocus?: () => { label: string; x: number; y: number; z: number } | null;
 }
 
 export class PhotoModeController {
   public active = false;
   public uiHidden = false;
+  public focusLabel = 'Focus: Player';
 
   private readonly deps: PhotoModeDeps;
   private readonly controls: OrbitControls;
   private readonly barEl: HTMLElement;
   private readonly showUiChip: HTMLButtonElement;
 
+  private readonly focusBtn: HTMLButtonElement;
   private readonly autoOrbitBtn: HTMLButtonElement;
   private readonly fovSlider: HTMLInputElement;
   private readonly fovValEl: HTMLElement;
@@ -85,6 +88,10 @@ export class PhotoModeController {
       <div class="flex items-center pr-2 border-r border-white/12 shrink-0">
         <span class="text-[11px] font-black tracking-[0.16em] uppercase text-amber-400 whitespace-nowrap">Photo Mode</span>
       </div>
+
+      <button data-photo="focus" type="button" class="cursor-pointer px-2.5 py-1.5 rounded-lg border border-cyan-400/35 bg-cyan-500/12 hover:bg-cyan-500/22 text-[11px] font-bold tracking-wider uppercase text-cyan-200 transition whitespace-nowrap shrink-0">
+        Focus: Player
+      </button>
 
       <button data-photo="orbit" type="button" aria-pressed="false" class="cursor-pointer px-2.5 py-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-[11px] font-bold tracking-wider uppercase text-slate-200 transition whitespace-nowrap shrink-0">
         Auto-Orbit: Off
@@ -142,6 +149,7 @@ export class PhotoModeController {
     this.showUiChip.textContent = 'Show UI [H]';
     container.appendChild(this.showUiChip);
 
+    this.focusBtn = this.barEl.querySelector('[data-photo="focus"]')!;
     this.autoOrbitBtn = this.barEl.querySelector('[data-photo="orbit"]')!;
     this.fovSlider = this.barEl.querySelector('[data-photo="fov"]')!;
     this.fovValEl = this.barEl.querySelector('[data-photo="fov-val"]')!;
@@ -161,6 +169,11 @@ export class PhotoModeController {
   }
 
   private bindUi(): void {
+    this.focusBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cycleFocusTarget();
+    });
+
     this.autoOrbitBtn.addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.controls.autoRotate = !this.controls.autoRotate;
@@ -221,7 +234,26 @@ export class PhotoModeController {
     });
   }
 
-  public enter(vehicleX: number, vehicleY: number, currentTarget: THREE.Vector3): void {
+  public setFocusTarget(label: string, x: number, y: number, z = 0): void {
+    this.focusLabel = label;
+    this.focusBtn.textContent = label;
+    this.controls.target.set(x, y + 0.45, z);
+    this.controls.update();
+  }
+
+  public cycleFocusTarget(): void {
+    const next = this.deps.onCycleFocus?.();
+    if (!next) return;
+    const dx = next.x - this.controls.target.x;
+    const dy = (next.y + 0.45) - this.controls.target.y;
+    const dz = next.z - this.controls.target.z;
+    this.deps.camera.position.x += dx;
+    this.deps.camera.position.y += dy;
+    this.deps.camera.position.z += dz;
+    this.setFocusTarget(next.label, next.x, next.y, next.z);
+  }
+
+  public enter(vehicleX: number, vehicleY: number, currentTarget: THREE.Vector3, laneZ = 0): void {
     if (this.active) return;
     this.active = true;
     this.uiHidden = false;
@@ -247,7 +279,9 @@ export class PhotoModeController {
     this.grainSlider.value = pfInit.grain.toFixed(3);
     this.grainValEl.textContent = pfInit.grain.toFixed(3);
 
-    this.controls.target.set(vehicleX, vehicleY + 0.45, 0);
+    this.focusLabel = 'Focus: Player';
+    this.focusBtn.textContent = 'Focus: Player';
+    this.controls.target.set(vehicleX, vehicleY + 0.45, laneZ);
     this.controls.autoRotate = false;
     this.autoOrbitBtn.setAttribute('aria-pressed', 'false');
     this.autoOrbitBtn.textContent = 'Auto-Orbit: Off';

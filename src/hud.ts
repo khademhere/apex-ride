@@ -1,4 +1,7 @@
 import {
+  AchievementDef,
+  AchievementProgressItem,
+  AiPersonalityId,
   AudioMixerConfig,
   BIOMES,
   BiomeId,
@@ -8,9 +11,13 @@ import {
   GraphicsPreset,
   HeadlightTintId,
   MedalTier,
+  PackPacingMode,
+  PackRaceConfig,
   PaintFinishId,
   ResolutionScale,
   RimFinishId,
+  RivalCollisionMode,
+  RivalCount,
   TelemetrySnapshot,
   TimeOfDayMode,
   UpgradeStatKey,
@@ -31,7 +38,6 @@ import {
   RIM_FINISH_SPECS,
   UNDERGLOW_SWATCHES,
 } from './liveries';
-import { AchievementDef, AchievementProgressItem } from './types';
 
 export interface HudCallbacks {
   onStart: (withAutoplay: boolean) => void;
@@ -40,6 +46,7 @@ export interface HudCallbacks {
   onReturnTitle: () => void;
   onTogglePause: () => void;
   onToggleAutoplay: () => void;
+  onSelectAiPersonality: (id: AiPersonalityId) => void;
   onToggleAutoRestart: () => void;
   onToggleSlowMo: () => void;
   onCycleCamera: () => void;
@@ -65,6 +72,10 @@ export interface HudCallbacks {
   onRandomSeed: () => void;
   onCopySeed: () => void;
   onToggleCas: () => void;
+  onToggleSkipIntro: () => void;
+  onToggleShowGpuMemory: () => void;
+  onStartBenchmark: () => void;
+  onUpdatePackConfig: (patch: Partial<PackRaceConfig>) => void;
   onUpdateAudioMixer: (patch: Partial<AudioMixerConfig>) => void;
   onResetSave: () => void;
   onPedalChange: (pedal: 'gas' | 'brake' | 'nitro', pressed: boolean) => void;
@@ -142,6 +153,9 @@ export class GameHud {
   private slowMoToggleBtn!: HTMLButtonElement;
   private ghostToggleBtn!: HTMLButtonElement;
   private casToggleBtn!: HTMLButtonElement;
+  private skipIntroToggleBtn!: HTMLButtonElement;
+  private gpuMemToggleBtn!: HTMLButtonElement;
+  private startBenchmarkBtn!: HTMLButtonElement;
   private todStatusEl!: HTMLElement;
   private seedInput!: HTMLInputElement;
   private audioMasterSlider!: HTMLInputElement;
@@ -156,6 +170,22 @@ export class GameHud {
   private presetBtns = new Map<GraphicsPreset, HTMLButtonElement>();
   private scaleBtns = new Map<ResolutionScale, HTMLButtonElement>();
   private todBtns = new Map<TimeOfDayMode, HTMLButtonElement>();
+
+  // Prompt 10 & 11 dynamic refs
+  private titleBiomeBtns = new Map<BiomeId, HTMLButtonElement>();
+  private titleVehicleBtns = new Map<VehicleId, HTMLButtonElement>();
+  private titleSkipIntroCheckbox!: HTMLInputElement;
+  private aiStyleGroupEl!: HTMLElement;
+  private aiStyleBtns = new Map<AiPersonalityId, HTMLButtonElement>();
+  private gpuMemEl!: HTMLElement;
+  private controlsModal!: HTMLElement;
+  private controlsOpen = false;
+  private goPackSummaryEl!: HTMLElement;
+  private packRivalsBtns = new Map<RivalCount, HTMLButtonElement>();
+  private packCollisionBtns = new Map<RivalCollisionMode, HTMLButtonElement>();
+  private packPacingBtns = new Map<PackPacingMode, HTMLButtonElement>();
+  private packTagsBtn!: HTMLButtonElement;
+  private packEcoNoticeEl!: HTMLElement;
 
   // Garage modal dynamic refs
   private garageCoinsEl!: HTMLElement;
@@ -195,6 +225,8 @@ export class GameHud {
   private lastPreset: GraphicsPreset | '' = '';
   private lastScale: ResolutionScale | 0 = 0;
   private lastTodMode: TimeOfDayMode | '' = '';
+  private lastAiPersonality: AiPersonalityId | '' = '';
+  private lastPackConfigKey = '';
   private lastSeed = '';
   private lastSaveData: GarageSaveData | null = null;
   private lastLiveryData: VehicleLivery | null = null;
@@ -210,37 +242,62 @@ export class GameHud {
     const overlay = document.createElement('div');
     overlay.className = 'fixed inset-0 z-10 pointer-events-none select-none';
     overlay.innerHTML = `
-      <!-- TITLE SCREEN -->
-      <section data-hud="title" class="fixed inset-0 flex flex-col justify-between p-6 sm:p-10 pointer-events-none">
-        <div class="max-w-xl pt-2 sm:pt-4 pointer-events-auto">
-          <svg viewBox="0 0 460 112" class="w-[300px] sm:w-[440px] h-auto drop-shadow-[0_8px_24px_rgba(0,0,0,0.75)]" aria-label="APEX RIDGE">
-            <defs>
-              <linearGradient id="crestGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#fbbf24"/>
-                <stop offset="100%" stop-color="#ea580c"/>
-              </linearGradient>
-            </defs>
-            <path d="M8 78 L38 22 L62 56 L82 14 L112 78 Z" fill="url(#crestGrad)" stroke="#0f172a" stroke-width="3" stroke-linejoin="round"/>
-            <path d="M26 78 L54 44 L76 66 L94 40 L108 78 Z" fill="rgba(15,23,42,0.45)"/>
-            <text x="128" y="54" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-weight="900" font-size="46" letter-spacing="3">APEX</text>
-            <text x="128" y="92" fill="#f59e0b" font-family="Inter,system-ui,sans-serif" font-weight="800" font-size="34" letter-spacing="8">RIDGE</text>
-            <rect x="128" y="61" width="236" height="3" rx="1.5" fill="rgba(255,255,255,0.28)"/>
-          </svg>
+      <!-- TITLE SCREEN (Live Attract Showcase: Top 65% unobstructed) -->
+      <section data-hud="title" class="fixed inset-0 flex flex-col justify-end p-5 sm:p-8 pointer-events-none">
+        <div class="w-full max-w-6xl mx-auto flex flex-col gap-3">
+          <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+            <!-- Bottom-Left Brand Crest & Primary CTA -->
+            <div class="hud-glass-strong rounded-2xl p-4 sm:p-5 pointer-events-auto max-w-md shadow-2xl">
+              <svg viewBox="0 0 460 112" class="w-[240px] sm:w-[310px] h-auto drop-shadow-[0_6px_18px_rgba(0,0,0,0.75)]" aria-label="APEX RIDGE">
+                <defs>
+                  <linearGradient id="crestGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#fbbf24"/>
+                    <stop offset="100%" stop-color="#ea580c"/>
+                  </linearGradient>
+                </defs>
+                <path d="M8 78 L38 22 L62 56 L82 14 L112 78 Z" fill="url(#crestGrad)" stroke="#0f172a" stroke-width="3" stroke-linejoin="round"/>
+                <path d="M26 78 L54 44 L76 66 L94 40 L108 78 Z" fill="rgba(15,23,42,0.45)"/>
+                <text x="128" y="54" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-weight="900" font-size="46" letter-spacing="3">APEX</text>
+                <text x="128" y="92" fill="#f59e0b" font-family="Inter,system-ui,sans-serif" font-weight="800" font-size="34" letter-spacing="8">RIDGE</text>
+                <rect x="128" y="61" width="236" height="3" rx="1.5" fill="rgba(255,255,255,0.28)"/>
+              </svg>
 
-          <div class="mt-6 flex flex-wrap items-center gap-3">
-            <button data-start="true" type="button" class="cursor-pointer px-7 py-3.5 rounded-lg bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-extrabold tracking-wider text-sm uppercase shadow-[0_10px_28px_rgba(245,158,11,0.38)] transition">
-              Drive Now
-            </button>
-            <button data-action="start-autoplay" type="button" class="cursor-pointer hud-glass px-5 py-3.5 rounded-lg hover:bg-slate-800/90 active:scale-[0.98] text-slate-100 font-bold tracking-wider text-xs uppercase transition">
-              Watch Autoplay
-            </button>
+              <div class="mt-3.5 flex flex-wrap items-center gap-2.5">
+                <button data-start="true" type="button" class="cursor-pointer px-6 py-3 rounded-lg bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-extrabold tracking-wider text-xs sm:text-sm uppercase shadow-[0_10px_28px_rgba(245,158,11,0.38)] transition">
+                  Drive Now
+                </button>
+                <button data-action="start-autoplay" type="button" class="cursor-pointer hud-glass px-4 py-3 rounded-lg hover:bg-slate-800/90 active:scale-[0.98] text-slate-100 font-bold tracking-wider text-xs uppercase transition">
+                  Watch Autoplay
+                </button>
+                <button data-action="title-controls" type="button" aria-label="Controls Guide" class="cursor-pointer hud-glass px-3 py-3 rounded-lg hover:bg-slate-800/90 text-slate-200 font-bold text-xs uppercase transition" title="Controls Cheat Sheet [?]">
+                  ?
+                </button>
+              </div>
+
+              <label class="mt-3 inline-flex items-center gap-2 cursor-pointer text-[11px] font-semibold text-slate-300 hover:text-white">
+                <input data-pref="skip-intro" type="checkbox" class="accent-amber-400 w-3.5 h-3.5 cursor-pointer" />
+                <span>Skip intro on next launch</span>
+              </label>
+            </div>
+
+            <!-- Bottom-Right Live Biome & Rig Selectors -->
+            <div class="hud-glass-strong rounded-2xl p-3.5 sm:p-4 pointer-events-auto flex flex-col gap-2.5 max-w-xl shadow-2xl">
+              <div>
+                <div class="text-[10px] font-extrabold tracking-[0.16em] uppercase text-amber-400 mb-1.5">Select Ridge Biome</div>
+                <div data-title-group="biomes" class="flex flex-wrap gap-1.5"></div>
+              </div>
+              <div>
+                <div class="text-[10px] font-extrabold tracking-[0.16em] uppercase text-cyan-300 mb-1.5">Select Off-Road Rig</div>
+                <div data-title-group="vehicles" class="flex flex-wrap gap-1.5"></div>
+              </div>
+            </div>
           </div>
-        </div>
 
-        <div class="flex justify-center pb-1">
-          <p class="text-[11px] sm:text-xs font-medium tracking-wider uppercase text-slate-200/85 text-stroke">
-            D / W / &rarr; Gas &nbsp;&middot;&nbsp; S / &larr; Brake &nbsp;&middot;&nbsp; Shift / Space Nitro &nbsp;&middot;&nbsp; Q / E Lean &nbsp;&middot;&nbsp; A Autoplay &nbsp;&middot;&nbsp; C Camera &nbsp;&middot;&nbsp; G Garage &nbsp;&middot;&nbsp; T Telemetry &nbsp;&middot;&nbsp; V Replay &nbsp;&middot;&nbsp; P Photo
-          </p>
+          <div class="flex justify-center">
+            <p class="text-[10px] sm:text-xs font-medium tracking-wider uppercase text-slate-200/90 text-stroke text-center">
+              D / W / &rarr; Gas &nbsp;&middot;&nbsp; A / S / &larr; Brake &nbsp;&middot;&nbsp; Q Lean Up &nbsp;&middot;&nbsp; Shift / Space Nitro &nbsp;&middot;&nbsp; E / Tab Autoplay &nbsp;&middot;&nbsp; ? Controls
+            </p>
+          </div>
         </div>
       </section>
 
@@ -308,7 +365,7 @@ export class GameHud {
           </div>
 
           <!-- TOP-CENTER SEQUENTIAL ACHIEVEMENT / MODE TOAST -->
-          <div data-el="toast-banner" class="hidden fixed top-20 left-1/2 -translate-x-1/2 z-30 max-w-[90vw] sm:max-w-md hud-glass-strong rounded-xl px-4 py-2.5 items-center gap-3 border-amber-400/50 shadow-[0_12px_32px_rgba(0,0,0,0.55)] pointer-events-none">
+          <div data-el="toast-banner" class="hidden fixed top-28 sm:top-[116px] left-1/2 -translate-x-1/2 z-30 max-w-[90vw] sm:max-w-md hud-glass-strong rounded-xl px-4 py-2.5 items-center gap-3 border-amber-400/50 shadow-[0_12px_32px_rgba(0,0,0,0.55)] pointer-events-none">
             <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
             <div>
               <div data-el="toast-title" class="text-xs font-black tracking-wider uppercase text-amber-300">Achievement Unlocked</div>
@@ -324,6 +381,12 @@ export class GameHud {
                 <span>Autoplay</span>
                 <span data-el="ai-badge" class="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-bold tracking-widest text-slate-300">MANUAL</span>
               </button>
+
+              <div data-group="ai-style" class="hidden hud-glass rounded-full p-0.5 items-center gap-0.5" role="group" aria-label="Autoplay AI Style">
+                <button data-ai-style="safe-explorer" type="button" class="cursor-pointer px-2 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-slate-300 hover:text-white transition">Safe</button>
+                <button data-ai-style="stunt-showman" type="button" class="cursor-pointer px-2 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-slate-300 hover:text-white transition">Stunt</button>
+                <button data-ai-style="speedrunner" type="button" class="cursor-pointer px-2 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-slate-300 hover:text-white transition">Speed</button>
+              </div>
 
               <button data-action="camera" type="button" aria-label="Cycle Camera Mode" class="cursor-pointer hud-glass rounded-lg px-3 py-2 text-xs font-bold tracking-wider uppercase text-slate-200 hover:text-white hover:border-white/30 transition whitespace-nowrap">
                 2.5D Action
@@ -367,6 +430,10 @@ export class GameHud {
                 <span class="hidden sm:inline">Setup</span>
               </button>
 
+              <button data-action="controls" type="button" aria-label="Open Controls Cheat Sheet" class="cursor-pointer hud-glass rounded-lg px-2.5 py-2 text-xs font-black text-slate-200 hover:text-amber-300 transition" title="Controls Cheat Sheet [?]">
+                ?
+              </button>
+
               <button data-action="mute" type="button" aria-label="Toggle Sound" class="cursor-pointer hud-glass rounded-lg p-2 text-slate-200 hover:text-white transition" title="Mute [M]">
                 <svg viewBox="0 0 24 24" class="w-4 h-4 fill-none stroke-current" stroke-width="2">
                   <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
@@ -383,10 +450,15 @@ export class GameHud {
               </button>
             </div>
 
-            <div class="flex items-center gap-2.5 px-1">
-              <div data-el="director-tag" class="hidden text-[10px] font-extrabold tracking-widest uppercase text-cyan-300 text-stroke"></div>
-              <div data-el="perf" class="text-[10px] font-semibold tracking-wider uppercase text-slate-300/80 text-stroke tabular-nums">
-                1440×900 &bull; 60 FPS
+            <div class="flex flex-col items-end gap-0.5 px-1">
+              <div class="flex items-center gap-2.5">
+                <div data-el="director-tag" class="hidden text-[10px] font-extrabold tracking-widest uppercase text-cyan-300 text-stroke"></div>
+                <div data-el="perf" class="text-[10px] font-semibold tracking-wider uppercase text-slate-300/80 text-stroke tabular-nums">
+                  1440×900 &bull; 60 FPS
+                </div>
+              </div>
+              <div data-el="gpu-mem" class="hidden text-[9px] font-bold tracking-wider uppercase text-cyan-300/90 text-stroke tabular-nums">
+                GEO 0 &middot; TEX 0 &middot; CALLS 0 &middot; TRIS 0
               </div>
             </div>
 
@@ -469,6 +541,61 @@ export class GameHud {
               </div>
 
               <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase">Pack Race (4 Cars)</span>
+                  <span data-pack="eco-notice" class="hidden text-[9px] font-bold uppercase tracking-wider text-amber-300">Auto-Disabled</span>
+                </div>
+                <div>
+                  <div class="text-[10px] font-semibold text-slate-300 mb-1">Rivals</div>
+                  <div data-group="pack-rivals" class="grid grid-cols-4 gap-1">
+                    <button data-pack-rivals="0" type="button" class="cursor-pointer py-1 rounded border border-white/10 bg-white/5 text-[11px] font-bold text-slate-200">0</button>
+                    <button data-pack-rivals="1" type="button" class="cursor-pointer py-1 rounded border border-white/10 bg-white/5 text-[11px] font-bold text-slate-200">1</button>
+                    <button data-pack-rivals="2" type="button" class="cursor-pointer py-1 rounded border border-white/10 bg-white/5 text-[11px] font-bold text-slate-200">2</button>
+                    <button data-pack-rivals="3" type="button" class="cursor-pointer py-1 rounded border border-white/10 bg-white/5 text-[11px] font-bold text-slate-200">3</button>
+                  </div>
+                </div>
+                <div class="grid grid-cols-2 gap-1.5">
+                  <div>
+                    <div class="text-[10px] font-semibold text-slate-300 mb-1">Collision</div>
+                    <div class="grid grid-cols-2 gap-1">
+                      <button data-pack-collision="parallel-lanes" type="button" class="cursor-pointer px-1.5 py-1 rounded border border-white/10 bg-white/5 text-[10px] font-bold uppercase text-slate-200">Lanes</button>
+                      <button data-pack-collision="same-lane-contact" type="button" class="cursor-pointer px-1.5 py-1 rounded border border-white/10 bg-white/5 text-[10px] font-bold uppercase text-slate-200">Contact</button>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="text-[10px] font-semibold text-slate-300 mb-1">Pacing</div>
+                    <div class="grid grid-cols-2 gap-1">
+                      <button data-pack-pacing="pure-sim" type="button" class="cursor-pointer px-1.5 py-1 rounded border border-white/10 bg-white/5 text-[10px] font-bold uppercase text-slate-200">Pure</button>
+                      <button data-pack-pacing="close-pack" type="button" class="cursor-pointer px-1.5 py-1 rounded border border-white/10 bg-white/5 text-[10px] font-bold uppercase text-slate-200">Pack</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold text-slate-200">Floating Rival Tags</span>
+                  <button data-pack-tags="toggle" type="button" class="cursor-pointer px-3 py-1 rounded-md text-[11px] font-extrabold tracking-wider uppercase bg-cyan-500 text-slate-950 border border-white/15">ON</button>
+                </div>
+              </div>
+
+              <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
+                <div class="text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase">Diagnostics &amp; Showcase</div>
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold text-slate-200">Skip Intro Screen</span>
+                  <button data-action="skip-intro-toggle" type="button" class="cursor-pointer px-3 py-1 rounded-md text-[11px] font-extrabold tracking-wider uppercase bg-slate-800 text-slate-300 border border-white/15">
+                    OFF
+                  </button>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold text-slate-200">Show GPU Memory</span>
+                  <button data-action="gpu-mem-toggle" type="button" class="cursor-pointer px-3 py-1 rounded-md text-[11px] font-extrabold tracking-wider uppercase bg-slate-800 text-slate-300 border border-white/15">
+                    OFF
+                  </button>
+                </div>
+                <button data-action="start-benchmark" type="button" class="cursor-pointer w-full py-2 rounded-lg border border-amber-400/45 bg-amber-500/18 hover:bg-amber-500/28 text-amber-200 text-xs font-black tracking-wider uppercase transition">
+                  Run 60s Benchmark
+                </button>
+              </div>
+
+              <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
                 <div class="text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase">Spatial Audio Mixer</div>
                 <label class="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-200">
                   <span class="w-20">Master</span>
@@ -497,7 +624,7 @@ export class GameHud {
             <button data-pedal="brake" type="button" aria-label="Brake Pedal" class="cursor-pointer hud-glass rounded-xl w-20 h-20 sm:w-24 sm:h-24 flex flex-col items-center justify-center gap-1 border border-white/15 active:scale-95 transition">
               <div class="w-8 h-2 rounded-full bg-rose-500/80"></div>
               <span class="text-xs font-black tracking-widest uppercase text-slate-100 mt-1">Brake</span>
-              <span class="text-[10px] font-bold text-slate-400">S / &larr;</span>
+              <span class="text-[10px] font-bold text-slate-400">A / S / &larr;</span>
             </button>
           </div>
 
@@ -746,7 +873,7 @@ export class GameHud {
 
       <!-- GAME OVER / RUN SUMMARY MODAL -->
       <section data-hud="gameover" class="fixed inset-0 hidden items-center justify-center bg-slate-950/60 pointer-events-auto p-4">
-        <div class="hud-glass-strong rounded-2xl p-6 sm:p-8 w-full max-w-md text-center">
+        <div class="hud-glass-strong rounded-2xl p-6 sm:p-7 w-full max-w-lg max-h-[90vh] overflow-y-auto text-center">
           <div data-el="go-reason" class="text-[11px] font-extrabold tracking-[0.22em] uppercase text-rose-400">Chassis Wrecked</div>
           <h2 data-el="go-title" class="text-2xl sm:text-3xl font-black tracking-tight text-white mt-1">Run Complete</h2>
 
@@ -780,6 +907,9 @@ export class GameHud {
             <div data-el="go-sprint-splits" class="grid grid-cols-4 gap-1.5 mt-2 text-[10px] font-bold text-slate-200 tabular-nums"></div>
           </div>
 
+          <!-- 4-CAR PACK FINISH STANDINGS & TELEMETRY BREAKDOWN -->
+          <div data-el="go-pack-summary" class="hidden mt-4 flex-col gap-2 text-left"></div>
+
           <div data-el="go-autorestart-note" class="hidden mt-4 text-xs font-bold tracking-wider uppercase text-cyan-300">
             Autoplay restarting run&hellip;
           </div>
@@ -794,6 +924,47 @@ export class GameHud {
             <button data-action="go-title" type="button" class="cursor-pointer px-4 py-3.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 font-bold uppercase tracking-wider text-xs transition">
               Title
             </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- CONTROLS CHEAT-SHEET MODAL [?] -->
+      <section data-el="controls-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-slate-950/75 pointer-events-auto p-4" role="dialog" aria-modal="true" aria-label="Controls Cheat Sheet">
+        <div class="hud-glass-strong rounded-3xl p-5 sm:p-6 w-full max-w-3xl max-h-[88vh] overflow-y-auto shadow-2xl">
+          <div class="flex items-center justify-between border-b border-white/12 pb-3 mb-4">
+            <div>
+              <div class="text-[10px] font-extrabold tracking-[0.2em] uppercase text-amber-400">Input Reference</div>
+              <h2 class="text-xl font-black tracking-tight text-white">CONTROLS &amp; SHORTCUTS</h2>
+            </div>
+            <button data-action="close-controls" type="button" class="cursor-pointer px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-extrabold uppercase tracking-wider text-white transition">
+              Close [Esc]
+            </button>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div class="rounded-2xl bg-white/5 border border-white/10 p-3.5 flex flex-col gap-2">
+              <div class="text-[10px] font-black tracking-widest uppercase text-amber-300">Driving &amp; Stunts</div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Gas / Pitch Up</span><span class="font-bold text-white">D / W / &rarr; / &uarr;</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Brake / Pitch Down</span><span class="font-bold text-white">A / S / &larr; / &darr;</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Lean Nose Up</span><span class="font-bold text-white">Q</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Nitro Boost</span><span class="font-bold text-cyan-300">Shift / Space</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Autoplay Toggle</span><span class="font-bold text-cyan-300">E / Tab</span></div>
+            </div>
+            <div class="rounded-2xl bg-white/5 border border-white/10 p-3.5 flex flex-col gap-2">
+              <div class="text-[10px] font-black tracking-widest uppercase text-cyan-300">Cameras &amp; Replay</div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Cycle Camera</span><span class="font-bold text-white">C</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">10s Instant Replay</span><span class="font-bold text-white">V</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Replay Speed</span><span class="font-bold text-white">1 / 2 / 3</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Step Paused Frames</span><span class="font-bold text-white">&larr; / &rarr;</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">360&deg; Photo / Hide UI</span><span class="font-bold text-white">P / H</span></div>
+            </div>
+            <div class="rounded-2xl bg-white/5 border border-white/10 p-3.5 flex flex-col gap-2">
+              <div class="text-[10px] font-black tracking-widest uppercase text-emerald-300">Garage, Pack &amp; Tools</div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Garage &amp; Paint Studio</span><span class="font-bold text-white">G</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Telemetry &amp; Pack Tower</span><span class="font-bold text-white">T</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Instant Restart</span><span class="font-bold text-white">R</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Mute Audio</span><span class="font-bold text-white">M</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Controls / Close Stack</span><span class="font-bold text-white">? / Esc</span></div>
+            </div>
           </div>
         </div>
       </section>
@@ -866,6 +1037,9 @@ export class GameHud {
     this.slowMoToggleBtn = overlay.querySelector('[data-action="slowmo"]')!;
     this.ghostToggleBtn = overlay.querySelector('[data-action="ghost-toggle"]')!;
     this.casToggleBtn = overlay.querySelector('[data-action="cas-toggle"]')!;
+    this.skipIntroToggleBtn = overlay.querySelector('[data-action="skip-intro-toggle"]')!;
+    this.gpuMemToggleBtn = overlay.querySelector('[data-action="gpu-mem-toggle"]')!;
+    this.startBenchmarkBtn = overlay.querySelector('[data-action="start-benchmark"]')!;
     this.todStatusEl = overlay.querySelector('[data-el="tod-status"]')!;
     this.seedInput = overlay.querySelector('[data-seed="input"]')!;
     this.audioMasterSlider = overlay.querySelector('[data-audio="master"]')!;
@@ -874,6 +1048,14 @@ export class GameHud {
     this.audioMasterVal = overlay.querySelector('[data-audio="master-val"]')!;
     this.audioSfxVal = overlay.querySelector('[data-audio="sfx-val"]')!;
     this.audioAmbientVal = overlay.querySelector('[data-audio="ambient-val"]')!;
+
+    this.controlsModal = overlay.querySelector('[data-el="controls-modal"]')!;
+    this.titleSkipIntroCheckbox = overlay.querySelector('[data-pref="skip-intro"]')!;
+    this.aiStyleGroupEl = overlay.querySelector('[data-group="ai-style"]')!;
+    this.gpuMemEl = overlay.querySelector('[data-el="gpu-mem"]')!;
+    this.goPackSummaryEl = overlay.querySelector('[data-el="go-pack-summary"]')!;
+    this.packTagsBtn = overlay.querySelector('[data-pack-tags="toggle"]')!;
+    this.packEcoNoticeEl = overlay.querySelector('[data-pack="eco-notice"]')!;
 
     // Garage refs
     this.garageCoinsEl = this.garageModal.querySelector('[data-garage="coins"]')!;
@@ -1158,6 +1340,53 @@ export class GameHud {
       this.scaleBtns.set(scale, btn);
     });
 
+    // Populate Title Screen Quick-Select Biome & Vehicle Chips
+    const titleBiomeGroup = overlay.querySelector('[data-title-group="biomes"]')!;
+    const biomeShortLabels: Record<BiomeId, string> = {
+      alpine: 'Alpine',
+      volcanic: 'Volcanic',
+      aurora: 'Aurora',
+      'cyber-canyon': 'Cyber Canyon',
+      monsoon: 'Monsoon',
+    };
+    (Object.keys(BIOMES) as BiomeId[]).forEach((bid) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.titleBiome = bid;
+      btn.className =
+        'cursor-pointer px-2.5 py-1.5 rounded-lg border border-white/12 bg-white/5 hover:bg-white/12 text-[11px] font-bold uppercase tracking-wider text-slate-200 transition';
+      btn.textContent = biomeShortLabels[bid];
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.cb.onSelectBiome(bid);
+      });
+      titleBiomeGroup.appendChild(btn);
+      this.titleBiomeBtns.set(bid, btn);
+    });
+
+    const titleVehicleGroup = overlay.querySelector('[data-title-group="vehicles"]')!;
+    const vehicleShortLabels: Record<VehicleId, string> = {
+      'baja-truck': 'Baja Truck',
+      'rally-buggy': 'Rally Buggy',
+      'armored-6x6': '6x6 Crawler',
+      'cyber-rover': 'Cyber Rover',
+      'sand-rail': 'Sand Rail',
+    };
+    (Object.keys(VEHICLES) as VehicleId[]).forEach((vid) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.titleVehicle = vid;
+      btn.className =
+        'cursor-pointer px-2.5 py-1.5 rounded-lg border border-white/12 bg-white/5 hover:bg-white/12 text-[11px] font-bold uppercase tracking-wider text-slate-200 transition';
+      btn.textContent = vehicleShortLabels[vid];
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.cb.onSelectVehicle(vid);
+      });
+      titleVehicleGroup.appendChild(btn);
+      this.titleVehicleBtns.set(vid, btn);
+    });
+
     // Wire Title, Modal & HUD buttons
     overlay.querySelector('[data-hud="title"] [data-start="true"]')!.addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
@@ -1166,6 +1395,35 @@ export class GameHud {
     overlay.querySelector('[data-action="start-autoplay"]')!.addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.cb.onStart(true);
+    });
+    overlay.querySelector('[data-action="title-controls"]')!.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.toggleControlsModal();
+    });
+    this.titleSkipIntroCheckbox.addEventListener('change', () => {
+      this.cb.onToggleSkipIntro();
+    });
+    overlay.querySelector('[data-action="controls"]')!.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.toggleControlsModal();
+    });
+    overlay.querySelector('[data-action="close-controls"]')!.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.toggleControlsModal(false);
+    });
+    this.controlsModal.addEventListener('click', (e) => {
+      if (e.target === this.controlsModal) {
+        this.toggleControlsModal(false);
+      }
+    });
+
+    (['safe-explorer', 'stunt-showman', 'speedrunner'] as AiPersonalityId[]).forEach((pid) => {
+      const btn = overlay.querySelector(`[data-ai-style="${pid}"]`) as HTMLButtonElement;
+      this.aiStyleBtns.set(pid, btn);
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.cb.onSelectAiPersonality(pid);
+      });
     });
 
     this.autoplayBtn.addEventListener('click', (e) => {
@@ -1314,6 +1572,49 @@ export class GameHud {
       this.cb.onToggleAutoRestart();
     });
 
+    this.skipIntroToggleBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onToggleSkipIntro();
+    });
+    this.gpuMemToggleBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onToggleShowGpuMemory();
+    });
+    this.startBenchmarkBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.toggleDrawer(false);
+      this.cb.onStartBenchmark();
+    });
+
+    ([0, 1, 2, 3] as RivalCount[]).forEach((cnt) => {
+      const btn = overlay.querySelector(`[data-pack-rivals="${cnt}"]`) as HTMLButtonElement;
+      this.packRivalsBtns.set(cnt, btn);
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.cb.onUpdatePackConfig({ rivalCount: cnt });
+      });
+    });
+    (['parallel-lanes', 'same-lane-contact'] as RivalCollisionMode[]).forEach((mode) => {
+      const btn = overlay.querySelector(`[data-pack-collision="${mode}"]`) as HTMLButtonElement;
+      this.packCollisionBtns.set(mode, btn);
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.cb.onUpdatePackConfig({ collisionMode: mode });
+      });
+    });
+    (['pure-sim', 'close-pack'] as PackPacingMode[]).forEach((pacing) => {
+      const btn = overlay.querySelector(`[data-pack-pacing="${pacing}"]`) as HTMLButtonElement;
+      this.packPacingBtns.set(pacing, btn);
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.cb.onUpdatePackConfig({ pacingMode: pacing });
+      });
+    });
+    this.packTagsBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onUpdatePackConfig({ showRivalTags: !this.packTagsBtn.dataset.active?.includes('true') });
+    });
+
     overlay.querySelector('[data-action="resume"]')!.addEventListener('click', () => this.cb.onResume());
     overlay.querySelector('[data-action="restart"]')!.addEventListener('click', () => this.cb.onRestart());
     overlay.querySelector('[data-action="title"]')!.addEventListener('click', () => this.cb.onReturnTitle());
@@ -1342,6 +1643,20 @@ export class GameHud {
     this.garageResetBtn.textContent = 'Reset Save';
     this.garageResetBtn.classList.remove('bg-rose-600', 'text-white');
     this.garageResetCancelBtn.classList.add('hidden');
+  }
+
+  public isDrawerOpen(): boolean {
+    return this.drawerOpen;
+  }
+
+  public isControlsOpen(): boolean {
+    return this.controlsOpen;
+  }
+
+  public toggleControlsModal(force?: boolean): void {
+    this.controlsOpen = force !== undefined ? force : !this.controlsOpen;
+    this.controlsModal.classList.toggle('hidden', !this.controlsOpen);
+    this.controlsModal.classList.toggle('flex', this.controlsOpen);
   }
 
   public toggleDrawer(force?: boolean): void {
@@ -1597,6 +1912,69 @@ export class GameHud {
         } else {
           this.goSprintCard.classList.add('hidden');
         }
+
+        if (t.packSummary.totalCars > 1) {
+          const rowsHtml = t.packSummary.standings
+            .map((s) => {
+              const gapLabel =
+                s.rank === 1
+                  ? '<span class="text-amber-300 font-black">LEAD</span>'
+                  : s.finishTimeSec !== null
+                  ? `${s.finishTimeSec.toFixed(2)}s`
+                  : `-${Math.round(s.gapMeters)}m`;
+              return `
+                <div class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs ${s.isPlayer ? 'bg-cyan-500/15 border border-cyan-400/35 text-white font-bold' : 'bg-white/5 text-slate-200'}">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-5 font-black text-amber-300">#${s.rank}</span>
+                    <span class="w-2 h-3.5 rounded-sm shrink-0" style="background:${s.colorHex}"></span>
+                    <span class="truncate">${s.name}</span>
+                    <span class="text-[10px] text-slate-400 truncate hidden sm:inline">${s.vehicleName}</span>
+                  </div>
+                  <div class="flex items-center gap-3 tabular-nums shrink-0 text-[11px]">
+                    <span>${gapLabel}</span>
+                    <span class="text-emerald-300">${s.overtakes} pass${s.overtakes === 1 ? '' : 'es'}</span>
+                  </div>
+                </div>
+              `;
+            })
+            .join('');
+
+          const breakdownRows = t.packSummary.standings
+            .map(
+              (s) => `
+              <div class="grid grid-cols-5 text-[11px] py-0.5 tabular-nums ${s.isPlayer ? 'text-cyan-200 font-bold' : 'text-slate-300'}">
+                <span class="truncate">${s.name}</span>
+                <span class="text-right">${Math.round(s.peakSpeedKmh)}</span>
+                <span class="text-right">${s.airTimeTotal.toFixed(1)}s</span>
+                <span class="text-right">${s.bridgesCrossed}</span>
+                <span class="text-right">${s.overtakes}</span>
+              </div>`
+            )
+            .join('');
+
+          this.goPackSummaryEl.innerHTML = `
+            <div class="rounded-xl bg-white/5 border border-white/10 p-3 flex flex-col gap-1.5">
+              <div class="text-[10px] font-extrabold tracking-[0.18em] uppercase text-cyan-300 mb-0.5">Pack Finish Standings</div>
+              ${rowsHtml}
+            </div>
+            <div class="rounded-xl bg-slate-900/75 border border-white/10 p-3">
+              <div class="text-[10px] font-extrabold uppercase tracking-[0.18em] text-amber-300 mb-2">4-Car Telemetry Breakdown</div>
+              <div class="grid grid-cols-5 text-[10px] font-bold uppercase text-slate-400 border-b border-white/10 pb-1 mb-1">
+                <span>Driver</span>
+                <span class="text-right">Peak</span>
+                <span class="text-right">Air</span>
+                <span class="text-right">Bridges</span>
+                <span class="text-right">Passes</span>
+              </div>
+              ${breakdownRows}
+            </div>
+          `;
+          this.goPackSummaryEl.classList.remove('hidden');
+          this.goPackSummaryEl.classList.add('flex');
+        } else {
+          this.goPackSummaryEl.classList.add('hidden');
+          this.goPackSummaryEl.classList.remove('flex');
+        }
       }
     }
 
@@ -1801,11 +2179,70 @@ export class GameHud {
     this.autoRestartToggleBtn.classList.toggle('bg-cyan-500', t.autoRestart);
     this.autoRestartToggleBtn.classList.toggle('text-slate-950', t.autoRestart);
 
+    // Autoplay personality pill & AI Style buttons
+    const showAiStyle = t.autoplay && t.phase === 'playing';
+    this.aiStyleGroupEl.classList.toggle('hidden', !showAiStyle);
+    this.aiStyleGroupEl.classList.toggle('flex', showAiStyle);
+    if (this.lastAiPersonality !== t.aiPersonality) {
+      this.lastAiPersonality = t.aiPersonality;
+      for (const [pid, btn] of this.aiStyleBtns.entries()) {
+        btn.classList.toggle('hud-option-active', pid === t.aiPersonality);
+      }
+    }
+
     // Time of Day label
     this.todStatusEl.textContent = t.timeOfDayLabel;
 
-    // Perf readout
+    // Perf & GPU Memory readout
     this.perfEl.textContent = `${t.renderWidth}×${t.renderHeight} • ${Math.round(t.fps)} FPS`;
+    this.gpuMemEl.classList.toggle('hidden', !t.showGpuMemory);
+    if (t.showGpuMemory) {
+      const m = t.gpuMemory;
+      this.gpuMemEl.textContent = `GEO ${m.geometries} · TEX ${m.textures} · CALLS ${m.calls} · TRIS ${m.triangles}`;
+    }
+
+    // Diagnostics & Benchmark drawer buttons
+    this.skipIntroToggleBtn.textContent = t.skipIntroScreen ? 'ON' : 'OFF';
+    this.skipIntroToggleBtn.classList.toggle('bg-cyan-500', t.skipIntroScreen);
+    this.skipIntroToggleBtn.classList.toggle('text-slate-950', t.skipIntroScreen);
+    this.skipIntroToggleBtn.classList.toggle('bg-slate-800', !t.skipIntroScreen);
+    this.skipIntroToggleBtn.classList.toggle('text-slate-300', !t.skipIntroScreen);
+
+    this.gpuMemToggleBtn.textContent = t.showGpuMemory ? 'ON' : 'OFF';
+    this.gpuMemToggleBtn.classList.toggle('bg-cyan-500', t.showGpuMemory);
+    this.gpuMemToggleBtn.classList.toggle('text-slate-950', t.showGpuMemory);
+    this.gpuMemToggleBtn.classList.toggle('bg-slate-800', !t.showGpuMemory);
+    this.gpuMemToggleBtn.classList.toggle('text-slate-300', !t.showGpuMemory);
+
+    this.startBenchmarkBtn.disabled = t.benchmarkRunning;
+    this.startBenchmarkBtn.textContent = t.benchmarkRunning ? 'Running 60s…' : 'Run 60s Benchmark';
+
+    if (this.titleSkipIntroCheckbox.checked !== t.skipIntroScreen) {
+      this.titleSkipIntroCheckbox.checked = t.skipIntroScreen;
+    }
+
+    // Pack Race drawer sync
+    const packNoticeVisible = t.gameMode === 'eco-fuel' || t.benchmarkRunning;
+    this.packEcoNoticeEl.classList.toggle('hidden', !packNoticeVisible);
+    const packKey = `${t.packConfig.rivalCount}|${t.packConfig.collisionMode}|${t.packConfig.pacingMode}|${t.packConfig.showRivalTags}`;
+    if (this.lastPackConfigKey !== packKey) {
+      this.lastPackConfigKey = packKey;
+      for (const [cnt, btn] of this.packRivalsBtns.entries()) {
+        btn.classList.toggle('hud-option-active', cnt === t.packConfig.rivalCount);
+      }
+      for (const [cm, btn] of this.packCollisionBtns.entries()) {
+        btn.classList.toggle('hud-option-active', cm === t.packConfig.collisionMode);
+      }
+      for (const [pm, btn] of this.packPacingBtns.entries()) {
+        btn.classList.toggle('hud-option-active', pm === t.packConfig.pacingMode);
+      }
+      this.packTagsBtn.dataset.active = String(t.packConfig.showRivalTags);
+      this.packTagsBtn.textContent = t.packConfig.showRivalTags ? 'ON' : 'OFF';
+      this.packTagsBtn.classList.toggle('bg-cyan-500', t.packConfig.showRivalTags);
+      this.packTagsBtn.classList.toggle('text-slate-950', t.packConfig.showRivalTags);
+      this.packTagsBtn.classList.toggle('bg-slate-800', !t.packConfig.showRivalTags);
+      this.packTagsBtn.classList.toggle('text-slate-300', !t.packConfig.showRivalTags);
+    }
 
     // CAS & Audio Mixer sync
     this.casToggleBtn.textContent = t.casEnabled ? 'ON' : 'OFF';
@@ -1847,7 +2284,7 @@ export class GameHud {
       this.syncLiveryData(liveryData);
     }
 
-    // Highlight active drawer choices only when changed
+    // Highlight active drawer & title choices only when changed
     if (this.lastMode !== t.gameMode) {
       this.lastMode = t.gameMode;
       for (const [m, btn] of this.modeBtns.entries()) {
@@ -1859,12 +2296,18 @@ export class GameHud {
       for (const [id, btn] of this.vehicleBtns.entries()) {
         btn.classList.toggle('hud-option-active', id === t.vehicleId);
       }
+      for (const [id, btn] of this.titleVehicleBtns.entries()) {
+        btn.classList.toggle('hud-option-active', id === t.vehicleId);
+      }
       if (saveData) this.syncGarageData(saveData, t.vehicleId);
       if (liveryData) this.syncLiveryData(liveryData);
     }
     if (this.lastBiome !== t.biomeId) {
       this.lastBiome = t.biomeId;
       for (const [id, btn] of this.biomeBtns.entries()) {
+        btn.classList.toggle('hud-option-active', id === t.biomeId);
+      }
+      for (const [id, btn] of this.titleBiomeBtns.entries()) {
         btn.classList.toggle('hud-option-active', id === t.biomeId);
       }
     }
