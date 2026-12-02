@@ -243,8 +243,8 @@ export class GameHud {
     overlay.className = 'fixed inset-0 z-10 pointer-events-none select-none';
     overlay.innerHTML = `
       <!-- TITLE SCREEN (Live Attract Showcase: Top 65% unobstructed) -->
-      <section data-hud="title" class="fixed inset-0 flex flex-col justify-end p-5 sm:p-8 pointer-events-none">
-        <div class="w-full max-w-6xl mx-auto flex flex-col gap-3">
+      <section data-hud="title" class="fixed inset-0 flex flex-col justify-end p-3 sm:p-8 overflow-y-auto pointer-events-none">
+        <div class="w-full max-w-6xl mx-auto flex flex-col gap-2.5 sm:gap-3">
           <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
             <!-- Bottom-Left Brand Crest & Primary CTA -->
             <div class="hud-glass-strong rounded-2xl p-4 sm:p-5 pointer-events-auto max-w-md shadow-2xl">
@@ -302,29 +302,29 @@ export class GameHud {
       </section>
 
       <!-- PLAYING HUD -->
-      <section data-hud="playing" class="fixed inset-0 hidden flex-col justify-between p-3 sm:p-5 pointer-events-none">
+      <section data-hud="playing" class="fixed inset-0 hidden flex-col justify-between p-2.5 sm:p-5 pointer-events-none">
         <!-- TOP ROW -->
-        <div class="flex items-start justify-between gap-3">
+        <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-1.5 sm:gap-3 w-full">
           <!-- TOP LEFT TELEMETRY -->
-          <div class="flex flex-col gap-2 pointer-events-auto">
-            <div class="hud-glass rounded-xl px-4 py-2.5 flex items-center gap-5">
+          <div class="flex flex-col gap-1.5 sm:gap-2 pointer-events-auto self-start">
+            <div class="hud-glass rounded-xl px-2.5 sm:px-4 py-1.5 sm:py-2.5 flex items-center gap-3 sm:gap-5">
               <div>
-                <div class="text-[10px] font-bold tracking-[0.18em] text-slate-400 uppercase">Distance</div>
-                <div data-el="dist" class="text-2xl sm:text-3xl font-black tracking-tight tabular-nums text-white leading-none mt-0.5">0<span class="text-sm font-bold text-amber-400 ml-0.5">m</span></div>
+                <div class="text-[9px] sm:text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase">Distance</div>
+                <div data-el="dist" class="text-lg sm:text-3xl font-black tracking-tight tabular-nums text-white leading-none mt-0.5">0<span class="text-xs sm:text-sm font-bold text-amber-400 ml-0.5">m</span></div>
               </div>
-              <div class="h-8 w-px bg-white/12"></div>
+              <div class="h-6 sm:h-8 w-px bg-white/12"></div>
               <div>
-                <div class="text-[10px] font-bold tracking-[0.18em] text-slate-400 uppercase">Best</div>
-                <div data-el="best" class="text-base sm:text-lg font-bold tabular-nums text-slate-200 leading-none mt-1">0m</div>
+                <div class="text-[9px] sm:text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase">Best</div>
+                <div data-el="best" class="text-xs sm:text-lg font-bold tabular-nums text-slate-200 leading-none mt-1">0m</div>
               </div>
-              <div class="h-8 w-px bg-white/12"></div>
-              <div class="flex items-center gap-2">
-                <svg viewBox="0 0 24 24" class="w-5 h-5 shrink-0" aria-hidden="true">
+              <div class="h-6 sm:h-8 w-px bg-white/12"></div>
+              <div class="flex items-center gap-1.5 sm:gap-2">
+                <svg viewBox="0 0 24 24" class="w-4 h-4 sm:w-5 sm:h-5 shrink-0" aria-hidden="true">
                   <circle cx="12" cy="12" r="10" fill="#f59e0b" stroke="#0f172a" stroke-width="2"/>
                   <circle cx="12" cy="12" r="6.5" fill="#fde047"/>
                   <rect x="10.8" y="8" width="2.4" height="8" rx="1" fill="#b45309"/>
                 </svg>
-                <div data-el="coins" class="text-base sm:text-lg font-extrabold tabular-nums text-amber-300 leading-none">0</div>
+                <div data-el="coins" class="text-xs sm:text-lg font-extrabold tabular-nums text-amber-300 leading-none">0</div>
               </div>
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -374,83 +374,83 @@ export class GameHud {
           </div>
 
           <!-- TOP RIGHT CONTROLS -->
-          <div class="flex flex-col items-end gap-2 pointer-events-auto">
-            <div class="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
-              <button data-action="autoplay" type="button" aria-label="Toggle Autoplay" class="cursor-pointer hud-glass rounded-full px-3.5 py-2 flex items-center gap-2 text-xs font-extrabold tracking-wider uppercase transition">
+          <div class="flex flex-col items-start sm:items-end gap-1.5 sm:gap-2 pointer-events-auto w-full sm:w-auto">
+            <div class="flex flex-wrap items-center justify-start sm:justify-end gap-1 sm:gap-2 w-full sm:w-auto">
+              <button data-action="autoplay" type="button" aria-label="Toggle Autoplay" class="cursor-pointer hud-glass rounded-full px-2.5 sm:px-3.5 py-1 sm:py-2 flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-xs font-extrabold tracking-wider uppercase transition">
                 <span class="text-cyan-300">AI</span>
                 <span>Autoplay</span>
-                <span data-el="ai-badge" class="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-bold tracking-widest text-slate-300">MANUAL</span>
+                <span data-el="ai-badge" class="px-1.5 sm:px-2 py-0.5 rounded bg-slate-800 text-[9px] sm:text-[10px] font-bold tracking-widest text-slate-300">MANUAL</span>
               </button>
 
               <div data-group="ai-style" class="hidden hud-glass rounded-full p-0.5 items-center gap-0.5" role="group" aria-label="Autoplay AI Style">
-                <button data-ai-style="safe-explorer" type="button" class="cursor-pointer px-2 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-slate-300 hover:text-white transition">Safe</button>
-                <button data-ai-style="stunt-showman" type="button" class="cursor-pointer px-2 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-slate-300 hover:text-white transition">Stunt</button>
-                <button data-ai-style="speedrunner" type="button" class="cursor-pointer px-2 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-slate-300 hover:text-white transition">Speed</button>
+                <button data-ai-style="safe-explorer" type="button" class="cursor-pointer px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full text-[9px] sm:text-[10px] font-extrabold uppercase tracking-wider text-slate-300 hover:text-white transition">Safe</button>
+                <button data-ai-style="stunt-showman" type="button" class="cursor-pointer px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full text-[9px] sm:text-[10px] font-extrabold uppercase tracking-wider text-slate-300 hover:text-white transition">Stunt</button>
+                <button data-ai-style="speedrunner" type="button" class="cursor-pointer px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full text-[9px] sm:text-[10px] font-extrabold uppercase tracking-wider text-slate-300 hover:text-white transition">Speed</button>
               </div>
 
-              <button data-action="camera" type="button" aria-label="Cycle Camera Mode" class="cursor-pointer hud-glass rounded-lg px-3 py-2 text-xs font-bold tracking-wider uppercase text-slate-200 hover:text-white hover:border-white/30 transition whitespace-nowrap">
+              <button data-action="camera" type="button" aria-label="Cycle Camera Mode" class="cursor-pointer hud-glass rounded-lg px-2 sm:px-3 py-1 sm:py-2 text-[10px] sm:text-xs font-bold tracking-wider uppercase text-slate-200 hover:text-white hover:border-white/30 transition whitespace-nowrap">
                 2.5D Action
               </button>
 
-              <button data-action="weather" type="button" aria-label="Toggle Dynamic Weather" class="cursor-pointer hud-glass rounded-lg px-3 py-2 text-xs font-bold tracking-wider uppercase text-cyan-200 hover:text-white hover:border-white/30 transition whitespace-nowrap" title="Toggle Weather">
+              <button data-action="weather" type="button" aria-label="Toggle Dynamic Weather" class="cursor-pointer hud-glass rounded-lg px-2 sm:px-3 py-1 sm:py-2 text-[10px] sm:text-xs font-bold tracking-wider uppercase text-cyan-200 hover:text-white hover:border-white/30 transition whitespace-nowrap" title="Toggle Weather">
                 Weather: Dynamic
               </button>
 
-              <button data-action="garage" type="button" aria-label="Open Garage Upgrades" class="cursor-pointer hud-glass rounded-lg px-3 py-2 text-xs font-extrabold tracking-wider uppercase text-amber-300 hover:text-amber-200 hover:border-amber-400/50 transition whitespace-nowrap" title="Garage & Upgrades [G]">
+              <button data-action="garage" type="button" aria-label="Open Garage Upgrades" class="cursor-pointer hud-glass rounded-lg px-2 sm:px-3 py-1 sm:py-2 text-[10px] sm:text-xs font-extrabold tracking-wider uppercase text-amber-300 hover:text-amber-200 hover:border-amber-400/50 transition whitespace-nowrap" title="Garage & Upgrades [G]">
                 Garage [G]
               </button>
 
-              <button data-action="telemetry" type="button" aria-label="Toggle Pro Telemetry" class="cursor-pointer hud-glass rounded-lg p-2 text-slate-200 hover:text-cyan-300 hover:border-cyan-400/40 transition" title="Pro Telemetry HUD [T]">
-                <svg viewBox="0 0 24 24" class="w-4 h-4 fill-none stroke-current" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <button data-action="telemetry" type="button" aria-label="Toggle Pro Telemetry" class="cursor-pointer hud-glass rounded-lg p-1.5 sm:p-2 text-slate-200 hover:text-cyan-300 hover:border-cyan-400/40 transition" title="Pro Telemetry HUD [T]">
+                <svg viewBox="0 0 24 24" class="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-none stroke-current" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 14l4-4"/>
                   <path d="M3.34 19a10 10 0 1 1 17.32 0"/>
                 </svg>
               </button>
 
-              <button data-action="replay" type="button" aria-label="Watch Instant Replay" class="cursor-pointer hud-glass rounded-lg p-2 text-slate-200 hover:text-cyan-300 hover:border-cyan-400/40 transition" title="Instant 10s Replay [V]">
-                <svg viewBox="0 0 24 24" class="w-4 h-4 fill-none stroke-current" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <button data-action="replay" type="button" aria-label="Watch Instant Replay" class="cursor-pointer hud-glass rounded-lg p-1.5 sm:p-2 text-slate-200 hover:text-cyan-300 hover:border-cyan-400/40 transition" title="Instant 10s Replay [V]">
+                <svg viewBox="0 0 24 24" class="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-none stroke-current" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
                   <path d="M3 3v5h5"/>
                   <polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"/>
                 </svg>
               </button>
 
-              <button data-action="photo" type="button" aria-label="Toggle Photo Mode" class="cursor-pointer hud-glass rounded-lg p-2 text-slate-200 hover:text-amber-300 hover:border-amber-400/40 transition" title="360° Photo Mode [P]">
-                <svg viewBox="0 0 24 24" class="w-4 h-4 fill-none stroke-current" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <button data-action="photo" type="button" aria-label="Toggle Photo Mode" class="cursor-pointer hud-glass rounded-lg p-1.5 sm:p-2 text-slate-200 hover:text-amber-300 hover:border-amber-400/40 transition" title="360° Photo Mode [P]">
+                <svg viewBox="0 0 24 24" class="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-none stroke-current" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
                   <circle cx="12" cy="13" r="4"/>
                 </svg>
               </button>
 
-              <button data-action="settings" type="button" aria-label="Open Graphics and World Settings" class="cursor-pointer hud-glass rounded-lg px-3 py-2 text-xs font-bold tracking-wider uppercase text-slate-200 hover:text-white hover:border-white/30 transition flex items-center gap-1.5">
-                <svg viewBox="0 0 24 24" class="w-4 h-4 fill-none stroke-current" stroke-width="2">
+              <button data-action="settings" type="button" aria-label="Open Graphics and World Settings" class="cursor-pointer hud-glass rounded-lg px-2 sm:px-3 py-1.5 sm:py-2 text-[10px] sm:text-xs font-bold tracking-wider uppercase text-slate-200 hover:text-white hover:border-white/30 transition flex items-center gap-1.5">
+                <svg viewBox="0 0 24 24" class="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-none stroke-current" stroke-width="2">
                   <circle cx="12" cy="12" r="3"/>
                   <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
                 </svg>
                 <span class="hidden sm:inline">Setup</span>
               </button>
 
-              <button data-action="controls" type="button" aria-label="Open Controls Cheat Sheet" class="cursor-pointer hud-glass rounded-lg px-2.5 py-2 text-xs font-black text-slate-200 hover:text-amber-300 transition" title="Controls Cheat Sheet [?]">
+              <button data-action="controls" type="button" aria-label="Open Controls Cheat Sheet" class="cursor-pointer hud-glass rounded-lg px-2 sm:px-2.5 py-1 sm:py-2 text-[10px] sm:text-xs font-black text-slate-200 hover:text-amber-300 transition" title="Controls Cheat Sheet [?]">
                 ?
               </button>
 
-              <button data-action="mute" type="button" aria-label="Toggle Sound" class="cursor-pointer hud-glass rounded-lg p-2 text-slate-200 hover:text-white transition" title="Mute [M]">
-                <svg viewBox="0 0 24 24" class="w-4 h-4 fill-none stroke-current" stroke-width="2">
+              <button data-action="mute" type="button" aria-label="Toggle Sound" class="cursor-pointer hud-glass rounded-lg p-1.5 sm:p-2 text-slate-200 hover:text-white transition" title="Mute [M]">
+                <svg viewBox="0 0 24 24" class="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-none stroke-current" stroke-width="2">
                   <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
                   <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
                   <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
                 </svg>
               </button>
 
-              <button data-action="pause" type="button" aria-label="Pause Game" class="cursor-pointer hud-glass rounded-lg p-2 text-slate-200 hover:text-white transition" title="Pause [Esc]">
-                <svg viewBox="0 0 24 24" class="w-4 h-4 fill-current">
+              <button data-action="pause" type="button" aria-label="Pause Game" class="cursor-pointer hud-glass rounded-lg p-1.5 sm:p-2 text-slate-200 hover:text-white transition" title="Pause [Esc]">
+                <svg viewBox="0 0 24 24" class="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current">
                   <rect x="6" y="4" width="4" height="16" rx="1"/>
                   <rect x="14" y="4" width="4" height="16" rx="1"/>
                 </svg>
               </button>
             </div>
 
-            <div class="flex flex-col items-end gap-0.5 px-1">
+            <div class="hidden sm:flex flex-col items-end gap-0.5 px-1">
               <div class="flex items-center gap-2.5">
                 <div data-el="director-tag" class="hidden text-[10px] font-extrabold tracking-widest uppercase text-cyan-300 text-stroke"></div>
                 <div data-el="perf" class="text-[10px] font-semibold tracking-wider uppercase text-slate-300/80 text-stroke tabular-nums">
@@ -463,7 +463,7 @@ export class GameHud {
             </div>
 
             <!-- COLLAPSIBLE BIOME / TIME-OF-DAY / GRAPHICS DRAWER -->
-            <div data-el="drawer" class="hidden hud-glass-strong rounded-2xl p-4 w-[320px] sm:w-[350px] max-h-[72vh] overflow-y-auto flex-col gap-3.5 text-left">
+            <div data-el="drawer" class="hidden hud-glass-strong rounded-2xl p-4 w-[min(340px,calc(100vw-1.25rem))] sm:w-[350px] max-h-[70vh] overflow-y-auto flex-col gap-3.5 text-left">
               <div class="flex items-center justify-between border-b border-white/10 pb-2">
                 <span class="text-xs font-extrabold tracking-[0.16em] uppercase text-amber-400">World &amp; Render Pipeline</span>
                 <button data-action="close-drawer" type="button" aria-label="Close Settings" class="cursor-pointer text-xs font-bold text-slate-400 hover:text-white px-2 py-0.5 rounded bg-white/5">Close</button>
@@ -618,64 +618,64 @@ export class GameHud {
         </div>
 
         <!-- BOTTOM ROW: PEDALS + MINIMALIST GAUGES -->
-        <div class="flex items-end justify-between gap-3 pb-1">
+        <div class="flex items-end justify-between gap-1.5 sm:gap-3 pb-1 w-full">
           <!-- BRAKE PEDAL -->
-          <div class="pointer-events-auto">
-            <button data-pedal="brake" type="button" aria-label="Brake Pedal" class="cursor-pointer hud-glass rounded-xl w-20 h-20 sm:w-24 sm:h-24 flex flex-col items-center justify-center gap-1 border border-white/15 active:scale-95 transition">
-              <div class="w-8 h-2 rounded-full bg-rose-500/80"></div>
-              <span class="text-xs font-black tracking-widest uppercase text-slate-100 mt-1">Brake</span>
-              <span class="text-[10px] font-bold text-slate-400">A / S / &larr;</span>
+          <div class="pointer-events-auto shrink-0">
+            <button data-pedal="brake" type="button" aria-label="Brake Pedal" class="cursor-pointer hud-glass rounded-xl w-16 h-16 sm:w-24 sm:h-24 flex flex-col items-center justify-center gap-0.5 sm:gap-1 border border-white/15 active:scale-95 transition">
+              <div class="w-6 sm:w-8 h-1.5 sm:h-2 rounded-full bg-rose-500/80"></div>
+              <span class="text-[10px] sm:text-xs font-black tracking-widest uppercase text-slate-100 mt-0.5 sm:mt-1">Brake</span>
+              <span class="hidden sm:inline text-[10px] font-bold text-slate-400">A / S / &larr;</span>
             </button>
           </div>
 
           <!-- SPEED + FUEL + NITRO + NITRO PEDAL + GAS PEDAL -->
-          <div class="flex items-end gap-2.5 sm:gap-3 pointer-events-auto">
+          <div class="flex items-end gap-1.5 sm:gap-3 pointer-events-auto">
             <!-- MINIMALIST ARC SPEEDOMETER, FUEL & NITRO GAUGES -->
-            <div class="hud-glass rounded-xl px-3.5 py-2.5 flex items-center gap-3.5">
-              <div class="relative w-16 h-14 flex flex-col items-center justify-end">
-                <svg viewBox="0 0 80 54" class="w-16 h-11 overflow-visible">
+            <div class="hud-glass rounded-xl px-2 sm:px-3.5 py-1.5 sm:py-2.5 flex items-center gap-2 sm:gap-3.5">
+              <div class="relative w-11 h-11 sm:w-16 sm:h-14 flex flex-col items-center justify-end">
+                <svg viewBox="0 0 80 54" class="w-11 h-8 sm:w-16 sm:h-11 overflow-visible">
                   <path d="M 8 46 A 32 32 0 1 1 72 46" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="6" stroke-linecap="round"/>
                   <path data-el="speed-arc" d="M 8 46 A 32 32 0 1 1 72 46" fill="none" stroke="#f59e0b" stroke-width="6" stroke-linecap="round" stroke-dasharray="142" stroke-dashoffset="142"/>
                 </svg>
                 <div class="absolute bottom-0 text-center">
-                  <div data-el="speed" class="text-lg font-black tabular-nums leading-none text-white">0</div>
-                  <div class="text-[9px] font-bold tracking-widest text-slate-400">KM/H</div>
+                  <div data-el="speed" class="text-sm sm:text-lg font-black tabular-nums leading-none text-white">0</div>
+                  <div class="text-[8px] sm:text-[9px] font-bold tracking-widest text-slate-400">KM/H</div>
                 </div>
               </div>
 
-              <div class="w-24 sm:w-28 flex flex-col gap-2">
-                <div class="flex flex-col gap-1">
-                  <div class="flex items-center justify-between text-[10px] font-bold tracking-wider uppercase">
+              <div class="w-[66px] sm:w-28 flex flex-col gap-1.5 sm:gap-2">
+                <div class="flex flex-col gap-0.5 sm:gap-1">
+                  <div class="flex items-center justify-between text-[9px] sm:text-[10px] font-bold tracking-wider uppercase">
                     <span class="text-slate-400">Fuel</span>
                     <span data-el="fuel-text" class="tabular-nums text-emerald-400">100%</span>
                   </div>
-                  <div class="h-2 w-full rounded-full bg-slate-900/90 border border-white/10 overflow-hidden">
+                  <div class="h-1.5 sm:h-2 w-full rounded-full bg-slate-900/90 border border-white/10 overflow-hidden">
                     <div data-el="fuel-fill" class="h-full bg-emerald-400 transition-colors" style="width: 100%"></div>
                   </div>
                 </div>
 
-                <div class="flex flex-col gap-1">
-                  <div class="flex items-center justify-between text-[10px] font-bold tracking-wider uppercase">
+                <div class="flex flex-col gap-0.5 sm:gap-1">
+                  <div class="flex items-center justify-between text-[9px] sm:text-[10px] font-bold tracking-wider uppercase">
                     <span class="text-cyan-300">Nitro</span>
                     <span data-el="nitro-text" class="tabular-nums text-cyan-300">65%</span>
                   </div>
-                  <div class="h-2 w-full rounded-full bg-slate-900/90 border border-cyan-400/20 overflow-hidden">
+                  <div class="h-1.5 sm:h-2 w-full rounded-full bg-slate-900/90 border border-cyan-400/20 overflow-hidden">
                     <div data-el="nitro-fill" class="h-full bg-cyan-400 transition-colors" style="width: 65%"></div>
                   </div>
                 </div>
               </div>
             </div>
 
-            <button data-pedal="nitro" type="button" aria-label="Nitro Boost Pedal" class="cursor-pointer hud-glass rounded-xl w-18 h-20 sm:w-22 sm:h-24 flex flex-col items-center justify-center gap-1 border border-cyan-400/25 active:scale-95 transition">
-              <div class="w-8 h-2 rounded-full bg-cyan-400/85"></div>
-              <span class="text-xs font-black tracking-widest uppercase text-cyan-200 mt-1">Nitro</span>
-              <span class="text-[10px] font-bold text-slate-400">Shift</span>
+            <button data-pedal="nitro" type="button" aria-label="Nitro Boost Pedal" class="cursor-pointer hud-glass rounded-xl w-14 h-16 sm:w-22 sm:h-24 flex flex-col items-center justify-center gap-0.5 sm:gap-1 border border-cyan-400/25 active:scale-95 transition shrink-0">
+              <div class="w-6 sm:w-8 h-1.5 sm:h-2 rounded-full bg-cyan-400/85"></div>
+              <span class="text-[10px] sm:text-xs font-black tracking-widest uppercase text-cyan-200 mt-0.5 sm:mt-1">Nitro</span>
+              <span class="hidden sm:inline text-[10px] font-bold text-slate-400">Shift</span>
             </button>
 
-            <button data-pedal="gas" type="button" aria-label="Gas Pedal" class="cursor-pointer hud-glass rounded-xl w-20 h-20 sm:w-24 sm:h-24 flex flex-col items-center justify-center gap-1 border border-white/15 active:scale-95 transition">
-              <div class="w-8 h-2 rounded-full bg-emerald-400/85"></div>
-              <span class="text-xs font-black tracking-widest uppercase text-slate-100 mt-1">Gas</span>
-              <span class="text-[10px] font-bold text-slate-400">D / &rarr;</span>
+            <button data-pedal="gas" type="button" aria-label="Gas Pedal" class="cursor-pointer hud-glass rounded-xl w-16 h-16 sm:w-24 sm:h-24 flex flex-col items-center justify-center gap-0.5 sm:gap-1 border border-white/15 active:scale-95 transition shrink-0">
+              <div class="w-6 sm:w-8 h-1.5 sm:h-2 rounded-full bg-emerald-400/85"></div>
+              <span class="text-[10px] sm:text-xs font-black tracking-widest uppercase text-slate-100 mt-0.5 sm:mt-1">Gas</span>
+              <span class="hidden sm:inline text-[10px] font-bold text-slate-400">D / &rarr;</span>
             </button>
           </div>
         </div>
@@ -1615,23 +1615,34 @@ export class GameHud {
       this.cb.onUpdatePackConfig({ showRivalTags: !this.packTagsBtn.dataset.active?.includes('true') });
     });
 
-    overlay.querySelector('[data-action="resume"]')!.addEventListener('click', () => this.cb.onResume());
-    overlay.querySelector('[data-action="restart"]')!.addEventListener('click', () => this.cb.onRestart());
-    overlay.querySelector('[data-action="title"]')!.addEventListener('click', () => this.cb.onReturnTitle());
-    overlay.querySelector('[data-action="go-restart"]')!.addEventListener('click', () => this.cb.onRestart());
-    overlay.querySelector('[data-action="go-replay"]')!.addEventListener('click', () => this.cb.onEnterReplay(true));
-    overlay.querySelector('[data-action="go-title"]')!.addEventListener('click', () => this.cb.onReturnTitle());
+    const bindModalAction = (sel: string, fn: () => void) => {
+      overlay.querySelector(sel)!.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        fn();
+      });
+    };
+    bindModalAction('[data-action="resume"]', () => this.cb.onResume());
+    bindModalAction('[data-action="restart"]', () => this.cb.onRestart());
+    bindModalAction('[data-action="title"]', () => this.cb.onReturnTitle());
+    bindModalAction('[data-action="go-restart"]', () => this.cb.onRestart());
+    bindModalAction('[data-action="go-replay"]', () => this.cb.onEnterReplay(true));
+    bindModalAction('[data-action="go-title"]', () => this.cb.onReturnTitle());
 
     // Interactive touch / pointer pedals
     const bindPedal = (btn: HTMLButtonElement, kind: 'gas' | 'brake' | 'nitro') => {
       btn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
-        btn.setPointerCapture(e.pointerId);
+        try {
+          btn.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore pointer capture error on synthetic clicks
+        }
         this.cb.onPedalChange(kind, true);
       });
       const release = () => this.cb.onPedalChange(kind, false);
       btn.addEventListener('pointerup', release);
       btn.addEventListener('pointercancel', release);
+      btn.addEventListener('lostpointercapture', release);
     };
     bindPedal(this.gasPedal, 'gas');
     bindPedal(this.brakePedal, 'brake');

@@ -25,11 +25,11 @@ export class RaceHud {
     this.topStripEl = document.createElement('div');
     this.topStripEl.dataset.el = 'race-hud-strip';
     this.topStripEl.className =
-      'fixed top-[68px] sm:top-[72px] left-1/2 -translate-x-1/2 z-10 hidden flex-col items-center gap-1.5 pointer-events-none select-none';
+      'fixed top-[180px] sm:top-[72px] left-1/2 -translate-x-1/2 z-10 hidden flex-col items-center gap-1 pointer-events-none select-none';
     this.topStripEl.innerHTML = `
-      <div class="hud-glass rounded-full px-3.5 py-1.5 flex items-center gap-3 shadow-lg">
-        <span data-race="rank" class="text-xs font-black tracking-wider text-amber-300 tabular-nums">1ST/4</span>
-        <div data-race="track" class="relative w-[220px] sm:w-[280px] h-2 rounded-full bg-slate-900/90 border border-white/15"></div>
+      <div class="hud-glass rounded-full px-2.5 sm:px-3.5 py-1 sm:py-1.5 flex items-center gap-2 sm:gap-3 shadow-lg">
+        <span data-race="rank" class="text-[11px] sm:text-xs font-black tracking-wider text-amber-300 tabular-nums">1ST/4</span>
+        <div data-race="track" class="relative w-[160px] sm:w-[280px] h-2 rounded-full bg-slate-900/90 border border-white/15"></div>
       </div>
       <div data-race="slipstream" class="hidden hud-glass rounded-full px-3 py-1 items-center gap-2 border-cyan-400/50">
         <span data-race="slip-label" class="text-[10px] font-black tracking-[0.16em] uppercase text-cyan-300">SLIPSTREAM</span>
@@ -107,7 +107,8 @@ export class RaceHud {
         draft.active && draft.targetName ? `SLIPSTREAM · ${draft.targetName}` : 'SLIPSTREAM';
     }
 
-    // Update camera-projected world tags (guard against behind-camera Z mirroring)
+    // Update camera-projected world tags with screen-space anti-overlap separation
+    const placedTags: Array<{ sx: number; sy: number }> = [];
     for (let i = 0; i < this.tagEls.length; i++) {
       const el = this.tagEls[i];
       const r = rivals[i];
@@ -116,21 +117,31 @@ export class RaceHud {
         continue;
       }
 
-      _projVec.set(r.x, r.y + 1.85, r.identity.laneZ);
+      _projVec.set(r.x, r.y + 1.9, r.identity.laneZ);
       _projVec.project(camera);
 
       // Clip guard: behind camera or far out of frustum
-      if (_projVec.z < -1 || _projVec.z > 1 || _projVec.x < -1.1 || _projVec.x > 1.1) {
+      if (_projVec.z < -1 || _projVec.z > 1 || _projVec.x < -1.08 || _projVec.x > 1.08) {
         el.classList.add('hidden');
         continue;
       }
 
-      const sx = (_projVec.x * 0.5 + 0.5) * viewportW;
-      const sy = (-_projVec.y * 0.5 + 0.5) * viewportH;
-      if (sy < 24 || sy > viewportH - 40) {
+      const sx = Math.max(52, Math.min(viewportW - 52, (_projVec.x * 0.5 + 0.5) * viewportW));
+      let sy = (-_projVec.y * 0.5 + 0.5) * viewportH;
+      if (sy < 30 || sy > viewportH - 40) {
         el.classList.add('hidden');
         continue;
       }
+
+      // Nudge vertically if overlapping an already-placed tag
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const overlaps = placedTags.some(
+          (p) => Math.abs(sx - p.sx) < 96 && Math.abs(sy - p.sy) < 22
+        );
+        if (!overlaps) break;
+        sy = sy > 110 ? sy - 24 : sy + 24;
+      }
+      placedTags.push({ sx, sy });
 
       const rel = r.x - playerX;
       const gapStr = `${rel >= 0 ? '+' : ''}${Math.round(rel)}m`;

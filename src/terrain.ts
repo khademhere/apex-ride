@@ -372,13 +372,14 @@ export class TerrainManager {
 
   private buildParallaxMountains(): void {
     const biome = BIOMES[this.biomeId];
-    const depths = [-165, -105, -62, -30];
-    const heights = [58, 42, 28, 18];
-    const freqs = [0.011, 0.017, 0.025, 0.036];
+    const depths = [-185, -125, -78, -42];
+    const heights = [25, 16, 10, 5.5];
+    const baseOffsets = [-3.5, -3.5, -3.0, -2.5];
+    const freqs = [0.011, 0.016, 0.023, 0.032];
 
     for (let layer = 0; layer < 4; layer++) {
-      const span = 560;
-      const segs = 160;
+      const span = 1200;
+      const segs = 320;
       const geo = new THREE.BufferGeometry();
       const positions = new Float32Array((segs + 1) * 2 * 3);
       const indices: number[] = [];
@@ -386,9 +387,13 @@ export class TerrainManager {
       for (let i = 0; i <= segs; i++) {
         const x = -span * 0.5 + (i / segs) * span;
         const n1 = Math.sin(x * freqs[layer] + layer * 2.1);
-        const n2 = Math.cos(x * freqs[layer] * 2.3 + layer * 4.7) * 0.5;
-        const ridge = Math.abs(Math.sin(x * freqs[layer] * 1.45 + layer)) * 0.85;
-        const topY = (n1 * 0.5 + n2 * 0.4 + ridge) * heights[layer] + heights[layer] * 0.42 - 6;
+        const n2 = Math.cos(x * freqs[layer] * 2.15 + layer * 4.7) * 0.45;
+        const crestWave = Math.sin(x * freqs[layer] * 1.35 + layer);
+        const ridge = Math.sqrt(crestWave * crestWave + 0.08) * 0.72;
+        const topY =
+          (n1 * 0.42 + n2 * 0.36 + ridge) * heights[layer] +
+          heights[layer] * 0.16 +
+          baseOffsets[layer];
         const botY = -95;
 
         const vIdx = i * 2;
@@ -777,32 +782,32 @@ export class TerrainManager {
     roadMesh.castShadow = false;
     group.add(roadMesh);
 
-    // 2. Shoulder Trim Strips & Back-Side Valley Apron (prevents any background gap behind road)
+    // 2. Shoulder Trim Strips & Back-Side Valley Apron (watertight seam with road outer edge)
     for (const side of [-1, 1]) {
       const shPos = new Float32Array((numSamples + 1) * 2 * 3);
       const shIdx: number[] = [];
-      const zInner = side * (ROAD_HALF_WIDTH - 0.15);
+      const zInner = side * ROAD_HALF_WIDTH;
       const zOuter = side < 0 ? -(ROAD_HALF_WIDTH + 18.0) : ROAD_HALF_WIDTH + 0.55;
       for (let ix = 0; ix <= numSamples; ix++) {
         const wx = startX + ix * stepX;
         const wy = terrainHeightAt(wx);
         const vIdx = ix * 2;
         if (side < 0) {
-          const backUndulation = Math.sin(wx * 0.14) * 1.1 + 1.8;
+          const backUndulation = Math.sin(wx * 0.12) * 0.65 + 1.45;
           shPos[vIdx * 3] = wx;
           shPos[vIdx * 3 + 1] = wy - backUndulation;
           shPos[vIdx * 3 + 2] = zOuter;
 
           shPos[(vIdx + 1) * 3] = wx;
-          shPos[(vIdx + 1) * 3 + 1] = wy - 0.16;
+          shPos[(vIdx + 1) * 3 + 1] = wy - 0.22;
           shPos[(vIdx + 1) * 3 + 2] = zInner;
         } else {
           shPos[vIdx * 3] = wx;
-          shPos[vIdx * 3 + 1] = wy - 0.16;
+          shPos[vIdx * 3 + 1] = wy - 0.22;
           shPos[vIdx * 3 + 2] = zInner;
 
           shPos[(vIdx + 1) * 3] = wx;
-          shPos[(vIdx + 1) * 3 + 1] = wy - 0.28;
+          shPos[(vIdx + 1) * 3 + 1] = wy - 0.24;
           shPos[(vIdx + 1) * 3 + 2] = zOuter;
         }
 
@@ -881,28 +886,7 @@ export class TerrainManager {
     cliffMesh.receiveShadow = true;
     group.add(cliffMesh);
 
-    // 4. Trackside Composite 3D Trees, Boulders & Distance Mileposts (deterministic per active seed)
-    const propRng = createMulberry32(mixSeed(activeSeedUint, chunkIndex, 29));
-    for (let i = 0; i < 6; i++) {
-      const h = propRng();
-      const px = startX + 4 + i * 7.5 + h * 3.5;
-      const py = terrainHeightAt(px);
-      const pz = -5.6 - propRng() * 7.2;
-
-      if (h > 0.28) {
-        const tree = this.buildCompositeTree(0.85 + h * 0.75);
-        tree.position.set(px, py - 0.15, pz);
-        tree.rotation.y = h * Math.PI * 2;
-        group.add(tree);
-      } else {
-        const rock = this.buildCompositeBoulder(0.7 + h * 1.4);
-        rock.position.set(px, py - 0.15, pz + 1.1);
-        rock.rotation.set(h * 0.4, h * 3.1, 0);
-        group.add(rock);
-      }
-    }
-
-    // Distance milepost every 100m (or near multiples of 100 within chunk)
+    // 4. Distance Mileposts every 100m (trackside flora & boulders rendered via SceneryManager instancing)
     const firstHundred = Math.ceil(startX / 100) * 100;
     if (firstHundred >= 100 && firstHundred < startX + CHUNK_WIDTH) {
       const py = terrainHeightAt(firstHundred);
@@ -940,83 +924,6 @@ export class TerrainManager {
       coinMeshes,
       fuelMeshes,
     };
-  }
-
-  private buildCompositeTree(scale: number): THREE.Group {
-    const g = new THREE.Group();
-    if (this.biomeId === 'cyber-canyon') {
-      // Sculpted desert spire / agave silhouette
-      const base = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.45 * scale, 0.82 * scale, 2.2 * scale, 6),
-        this.rockMaterial
-      );
-      base.position.y = 1.1 * scale;
-      base.castShadow = true;
-      const cap = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.18 * scale, 0.52 * scale, 1.45 * scale, 6),
-        this.foliageSecondaryMat
-      );
-      cap.position.y = 2.75 * scale;
-      cap.castShadow = true;
-      const crystal = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.42 * scale, 0),
-        this.foliagePrimaryMat
-      );
-      crystal.position.set(0.45 * scale, 0.65 * scale, 0.35 * scale);
-      g.add(base, cap, crystal);
-      return g;
-    }
-
-    const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.14 * scale, 0.24 * scale, 1.35 * scale, 7),
-      this.trunkMaterial
-    );
-    trunk.position.y = 0.65 * scale;
-    trunk.castShadow = true;
-    g.add(trunk);
-
-    if (this.biomeId === 'monsoon') {
-      // Broad layered highland rainforest canopy
-      for (let t = 0; t < 3; t++) {
-        const canopy = new THREE.Mesh(
-          new THREE.DodecahedronGeometry((1.28 - t * 0.22) * scale, 0),
-          t === 2 ? this.foliageSecondaryMat : this.foliagePrimaryMat
-        );
-        canopy.scale.set(1.25, 0.62, 1.15);
-        canopy.position.set((t - 1) * 0.32 * scale, (1.75 + t * 0.72) * scale, 0);
-        canopy.castShadow = true;
-        canopy.receiveShadow = true;
-        g.add(canopy);
-      }
-      return g;
-    }
-
-    for (let t = 0; t < 3; t++) {
-      const tier = new THREE.Mesh(
-        new THREE.ConeGeometry((1.45 - t * 0.34) * scale, (2.1 - t * 0.3) * scale, 7),
-        t === 2 ? this.foliageSecondaryMat : this.foliagePrimaryMat
-      );
-      tier.position.y = (1.9 + t * 1.15) * scale;
-      tier.rotation.y = t * 0.5;
-      tier.castShadow = true;
-      tier.receiveShadow = true;
-      g.add(tier);
-    }
-    return g;
-  }
-
-  private buildCompositeBoulder(scale: number): THREE.Group {
-    const g = new THREE.Group();
-    const main = new THREE.Mesh(new THREE.DodecahedronGeometry(0.95 * scale, 0), this.rockMaterial);
-    main.scale.set(1.2, 0.78, 1.0);
-    main.position.y = 0.42 * scale;
-    main.castShadow = true;
-    main.receiveShadow = true;
-    const sub = new THREE.Mesh(new THREE.DodecahedronGeometry(0.55 * scale, 0), this.rockMaterial);
-    sub.position.set(0.65 * scale, 0.28 * scale, 0.25 * scale);
-    sub.castShadow = true;
-    g.add(main, sub);
-    return g;
   }
 
   private buildDistanceMarker(meters: number): THREE.Group {

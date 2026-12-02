@@ -378,19 +378,19 @@ export class WeatherSystem {
     this.biomeId = biomeId;
 
     if (biomeId === 'alpine') {
-      this.wetMaterial.color.setHex(0x1f2830);
+      this.wetMaterial.color.setHex(0x1b1510);
       this.wetMaterial.emissive.setHex(0x000000);
       this.wetMaterial.emissiveMap = null;
       this.wetMaterial.emissiveIntensity = 0;
-      this.wetMaterial.roughness = 0.05;
-      this.wetMaterial.metalness = 0.36;
-      this.wetMaterial.envMapIntensity = 2.6;
-      this.wetMaterial.normalScale.set(0.45, 0.45);
+      this.wetMaterial.roughness = 0.08;
+      this.wetMaterial.metalness = 0.18;
+      this.wetMaterial.envMapIntensity = 1.45;
+      this.wetMaterial.normalScale.set(0.35, 0.35);
 
-      this.precipMat.color.setHex(0xd4ebff);
-      this.precipMat.opacity = 0.46;
-      this.mistMat.color.setHex(0xe2edf5);
-      this.mistMat.opacity = 0.15;
+      this.precipMat.color.setHex(0xffe4ad);
+      this.precipMat.opacity = 0.48;
+      this.mistMat.color.setHex(0xf6dec4);
+      this.mistMat.opacity = 0.08;
     } else if (biomeId === 'volcanic') {
       this.wetMaterial.color.setHex(0x141016);
       this.wetMaterial.emissive.setHex(0xff4d0a);
@@ -672,11 +672,11 @@ export class WeatherSystem {
       s.phase += dt;
 
       if (this.biomeId === 'alpine') {
-        // Angled fine rain streaks
-        s.x -= 4.8 * dt;
-        s.y -= 24.0 * dt;
-        _dummy.rotation.set(0, 0, -0.2);
-        _dummy.scale.set(0.022, 0.72 * s.scale, 0.022);
+        // Gentle golden mountain pollen / sunlit air motes
+        s.x -= (1.1 + Math.sin(s.phase * 1.2 + i) * 0.45) * dt;
+        s.y += Math.sin(s.phase * 1.6 + i) * 0.45 * dt;
+        _dummy.rotation.set(s.phase, s.phase * 0.6, 0);
+        _dummy.scale.setScalar(0.055 * s.scale);
       } else if (this.biomeId === 'monsoon') {
         // Heavier wind-driven angled monsoon rain streaks catching headlights
         s.x -= 8.4 * dt;

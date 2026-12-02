@@ -1295,10 +1295,9 @@ export class VehicleRig {
         chromeMat
       );
       const arm = new THREE.Mesh(
-        new THREE.BoxGeometry(0.08, 0.07, 1.0),
+        new THREE.BoxGeometry(0.08, 1.0, 0.07),
         steelMat
       );
-      arm.rotation.y = Math.PI / 2;
 
       const upperArm = new THREE.Mesh(
         new THREE.CylinderGeometry(0.024, 0.024, 1.0, 6),

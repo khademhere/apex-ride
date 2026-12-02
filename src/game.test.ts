@@ -66,6 +66,7 @@ import {
   recommendAutoTuneSettings,
 } from './benchmark';
 import {
+  computePackGridPlacement,
   evaluateSlipstreamCandidate,
   pickRivalVehicles,
   sanitizePackConfig,
@@ -1008,4 +1009,35 @@ test('pickRivalVehicles, slipstream cone, multi-load bridge sag, and AI personal
   assert.ok(Number.isFinite(outSafe.input.throttle));
   assert.ok(Number.isFinite(outStunt.input.lean));
 });
+
+test('pack grid placement staggers vehicles cleanly without overlap on parallel or same-lane starts', () => {
+  for (const sameLane of [false, true]) {
+    const poses = [-1, 0, 1, 2].map((slot) => computePackGridPlacement(0, slot, sameLane));
+    for (let i = 0; i < poses.length; i++) {
+      assert.ok(Math.abs(poses[i].laneZ) <= 3.0, `Slot ${i} stays on road deck`);
+      for (let j = i + 1; j < poses.length; j++) {
+        const dx = Math.abs(poses[i].x - poses[j].x);
+        const dz = Math.abs(poses[i].laneZ - poses[j].laneZ);
+        assert.ok(
+          dx >= 4.5 || dz >= 1.5,
+          `Slots ${i} and ${j} have clear spacing (dx=${dx.toFixed(2)}, dz=${dz.toFixed(2)})`
+        );
+      }
+    }
+  }
+});
+
+test('time-of-day dynamic solar arc remains in forward sky hemisphere', () => {
+  for (let sec = 0; sec <= 220; sec += 15) {
+    const tod = computeTimeOfDayLighting('alpine', 'dynamic', sec);
+    assert.ok(
+      Math.abs(tod.sunAzimuth) < 0.48,
+      `Solar azimuth stays in forward sky hemisphere at t=${sec}s (azimuth=${tod.sunAzimuth.toFixed(3)})`
+    );
+  }
+  const frame0 = computeTimeOfDayLighting('alpine', 'dynamic', 0);
+  assert.equal(frame0.label, 'Golden Hour');
+  assert.ok(frame0.sunElevation > 0.25);
+});
+
 

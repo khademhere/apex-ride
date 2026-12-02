@@ -45,10 +45,27 @@ export class ParticleSystem {
   private ambientMode: 'pollen' | 'embers' | 'snow' | 'dust-motes' | 'rain' = 'pollen';
 
   constructor() {
-    const dustGeo = new THREE.DodecahedronGeometry(0.26, 0);
+    const moteCanvas = document.createElement('canvas');
+    moteCanvas.width = 64;
+    moteCanvas.height = 64;
+    const mCtx = moteCanvas.getContext('2d')!;
+    const mGrad = mCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    mGrad.addColorStop(0, 'rgba(255,255,255,1)');
+    mGrad.addColorStop(0.45, 'rgba(255,255,255,0.65)');
+    mGrad.addColorStop(1, 'rgba(255,255,255,0)');
+    mCtx.fillStyle = mGrad;
+    mCtx.fillRect(0, 0, 64, 64);
+    const moteTex = new THREE.CanvasTexture(moteCanvas);
+
+    const dustGeo = new THREE.PlaneGeometry(0.76, 0.76);
     const dustMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.95,
+      map: moteTex,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      roughness: 0.98,
       metalness: 0.0,
     });
     this.dustMesh = new THREE.InstancedMesh(dustGeo, dustMat, MAX_DUST);
@@ -64,18 +81,6 @@ export class ParticleSystem {
     });
     this.glowMesh = new THREE.InstancedMesh(glowGeo, glowMat, MAX_GLOW);
     this.glowMesh.frustumCulled = false;
-
-    const moteCanvas = document.createElement('canvas');
-    moteCanvas.width = 64;
-    moteCanvas.height = 64;
-    const mCtx = moteCanvas.getContext('2d')!;
-    const mGrad = mCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
-    mGrad.addColorStop(0, 'rgba(255,255,255,1)');
-    mGrad.addColorStop(0.45, 'rgba(255,255,255,0.65)');
-    mGrad.addColorStop(1, 'rgba(255,255,255,0)');
-    mCtx.fillStyle = mGrad;
-    mCtx.fillRect(0, 0, 64, 64);
-    const moteTex = new THREE.CanvasTexture(moteCanvas);
 
     const ambGeo = new THREE.PlaneGeometry(0.14, 0.14);
     const ambMat = new THREE.MeshBasicMaterial({
@@ -290,7 +295,7 @@ export class ParticleSystem {
       s.z += s.vz * dt;
       const sc = (s.scale0 + (s.scale1 - s.scale0) * t) * (1 - t * 0.85);
       _dummy.position.set(s.x, s.y, s.z);
-      _dummy.rotation.set(s.age * 3, s.age * 2, 0);
+      _dummy.rotation.set(0, 0, s.age * 2.2 + i * 0.7);
       _dummy.scale.setScalar(Math.max(0.01, sc));
       _dummy.updateMatrix();
       this.dustMesh.setMatrixAt(i, _dummy.matrix);

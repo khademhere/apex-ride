@@ -453,24 +453,24 @@ export class SceneryManager {
       const baseX = c * CHUNK_WIDTH;
       const rng = createMulberry32(mixSeed(activeSeed, c, 0x73636e));
 
-      const nPrimary = Math.round(28 * densityMult);
+      const nPrimary = Math.round(26 * densityMult);
       for (let i = 0; i < nPrimary; i++) {
         const x = baseX + rng() * CHUNK_WIDTH;
         const y = terrainHeightAt(x);
-        const side = rng() < 0.76 ? -1 : 1; // Mostly backdrop shoulder so road camera never blocked
-        const z = side < 0 ? -(ROAD_HALF_WIDTH + 1.5 + rng() * 14.5) : ROAD_HALF_WIDTH + 0.6 + rng() * 2.2;
+        // Place tall flora exclusively on solid backdrop mountain shoulder (-Z) so nothing floats over the foreground cliff
+        const z = -(ROAD_HALF_WIDTH + 1.4 + rng() * 14.5);
         const s = 0.72 + rng() * 0.95;
-        pushInstance('primary', x, y - 0.15, z, rng() * Math.PI * 2, s, s * (0.85 + rng() * 0.45), s);
+        pushInstance('primary', x, y - 0.32, z, rng() * Math.PI * 2, s, s * (0.85 + rng() * 0.45), s);
       }
 
-      const nRocks = Math.round(24 * densityMult);
+      const nRocks = Math.round(22 * densityMult);
       for (let i = 0; i < nRocks; i++) {
         const x = baseX + rng() * CHUNK_WIDTH;
         const y = terrainHeightAt(x);
-        const side = rng() < 0.65 ? -1 : 1;
-        const z = side < 0 ? -(ROAD_HALF_WIDTH + 0.9 + rng() * 8.5) : ROAD_HALF_WIDTH + 0.5 + rng() * 1.9;
-        const s = 0.6 + rng() * 1.1;
-        pushInstance('rock', x, y - 0.12, z, rng() * Math.PI * 2, s * (0.9 + rng() * 0.5), s, s * (0.8 + rng() * 0.4));
+        const side = rng() < 0.82 ? -1 : 1;
+        const z = side < 0 ? -(ROAD_HALF_WIDTH + 0.85 + rng() * 10.5) : ROAD_HALF_WIDTH + 0.14 + rng() * 0.24;
+        const s = side < 0 ? 0.65 + rng() * 1.1 : 0.32 + rng() * 0.28;
+        pushInstance('rock', x, y - 0.24, z, rng() * Math.PI * 2, s * (0.9 + rng() * 0.5), s, s * (0.8 + rng() * 0.4));
       }
 
       // Deterministic road mileposts / pylons spaced along shoulder edge
@@ -478,17 +478,17 @@ export class SceneryManager {
       for (let i = 0; i < nPosts; i++) {
         const x = baseX + (i + 0.35) * (CHUNK_WIDTH / Math.max(1, nPosts));
         const y = terrainHeightAt(x);
-        pushInstance('post', x, y - 0.05, -(ROAD_HALF_WIDTH + 0.45), 0, 1, 1, 1);
+        pushInstance('post', x, y - 0.18, -(ROAD_HALF_WIDTH + 0.42), 0, 1, 1, 1);
       }
 
-      const nAccent = Math.round(38 * densityMult);
+      const nAccent = Math.round(34 * densityMult);
       for (let i = 0; i < nAccent; i++) {
         const x = baseX + rng() * CHUNK_WIDTH;
         const y = terrainHeightAt(x);
-        const side = rng() < 0.62 ? -1 : 1;
-        const z = side < 0 ? -(ROAD_HALF_WIDTH + 0.65 + rng() * 7.0) : ROAD_HALF_WIDTH + 0.4 + rng() * 1.6;
-        const s = 0.65 + rng() * 0.9;
-        pushInstance('accent', x, y - 0.06, z, rng() * Math.PI * 2, s, s * (0.75 + rng() * 0.65), s);
+        const side = rng() < 0.78 ? -1 : 1;
+        const z = side < 0 ? -(ROAD_HALF_WIDTH + 0.55 + rng() * 10.0) : ROAD_HALF_WIDTH + 0.08 + rng() * 0.24;
+        const s = side < 0 ? 0.65 + rng() * 0.9 : 0.45 + rng() * 0.42;
+        pushInstance('accent', x, y - 0.22, z, rng() * Math.PI * 2, s, s * (0.75 + rng() * 0.65), s);
       }
     }
 

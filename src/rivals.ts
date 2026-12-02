@@ -52,8 +52,22 @@ const ALL_VEHICLES: VehicleId[] = [
   'sand-rail',
 ];
 
-const PARALLEL_LANE_Z_PLAYER = 0.55;
-const PARALLEL_LANE_Z_RIVALS = [-0.55, 1.6, -1.6];
+const PARALLEL_LANE_Z_PLAYER = 1.15;
+const PARALLEL_LANE_Z_RIVALS = [-1.15, 2.75, -2.75];
+const PARALLEL_GRID_X_OFFSETS = [5.2, -5.2, 10.4];
+const SAME_LANE_GRID_X_OFFSETS = [5.5, -5.0, 11.0];
+
+export function computePackGridPlacement(
+  playerX: number,
+  slot: number,
+  sameLane: boolean
+): { x: number; laneZ: number } {
+  const xOffset = sameLane
+    ? (SAME_LANE_GRID_X_OFFSETS[slot] ?? -(slot + 1) * 5.5)
+    : (PARALLEL_GRID_X_OFFSETS[slot] ?? 0);
+  const laneZ = sameLane ? 0 : (PARALLEL_LANE_Z_RIVALS[slot] ?? 0);
+  return { x: playerX + xOffset, laneZ };
+}
 
 export function createDefaultPackConfig(): PackRaceConfig {
   return {
@@ -293,16 +307,15 @@ export class RivalManager {
     for (let i = 0; i < cfg.rivalCount; i++) {
       const slotMeta = RIVAL_SLOTS[i];
       const vehicleId = picked[i];
-      const laneZ = sameLane ? 0 : PARALLEL_LANE_Z_RIVALS[i] ?? 0;
+      const placement = computePackGridPlacement(0, i, sameLane);
+      const laneZ = placement.laneZ;
 
       const phys = new VehiclePhysics(vehicleId, DEFAULT_UPGRADE_MULTIPLIERS);
-      // Stagger start slightly in same-lane contact mode so bumpers don't overlap on frame 0
-      if (sameLane) {
-        phys.x = -(i + 1) * 5.5;
-        phys.y = terrainHeightAt(phys.x) + 1.05;
-        phys.prevX = phys.x;
-        phys.prevY = phys.y;
-      }
+      // Stagger starting grid across X & Z so no two rigs ever intersect on frame 0
+      phys.x = placement.x;
+      phys.y = terrainHeightAt(phys.x) + 1.05;
+      phys.prevX = phys.x;
+      phys.prevY = phys.y;
 
       const rig = new VehicleRig(this.textures.vehicle, vehicleId, { disableSpotLight: false });
       rig.setLaneZ(laneZ);
@@ -369,14 +382,13 @@ export class RivalManager {
 
     for (const r of this.rivals) {
       r.physics.reset(r.identity.vehicleId);
-      if (sameLane) {
-        r.physics.x = playerX - (r.slot + 1) * 5.5;
-        r.physics.y = terrainHeightAt(r.physics.x) + 1.05;
-        r.physics.prevX = r.physics.x;
-        r.physics.prevY = r.physics.y;
-      }
+      const placement = computePackGridPlacement(playerX, r.slot, sameLane);
+      r.physics.x = placement.x;
+      r.physics.y = terrainHeightAt(r.physics.x) + 1.05;
+      r.physics.prevX = r.physics.x;
+      r.physics.prevY = r.physics.y;
       r.ai.reset();
-      r.identity.laneZ = sameLane ? 0 : PARALLEL_LANE_Z_RIVALS[r.slot] ?? 0;
+      r.identity.laneZ = placement.laneZ;
       r.rig.setLaneZ(r.identity.laneZ);
       r.rig.setFadeOpacity(1);
       r.rig.setWearState(0, 0, biomeId);
@@ -681,7 +693,7 @@ export class RivalManager {
     }
 
     for (const r of this.rivals) {
-      const spotOn = closestIndices ? closestIndices.has(r.slot) : true;
+      const spotOn = nightFactor >= 0.2 && (closestIndices ? closestIndices.has(r.slot) : true);
       r.rig.setSpotLightEnabled(spotOn);
       r.rig.setFadeOpacity(r.fadeAlpha);
       r.rig.setNightBeamStrength(nightFactor);
@@ -702,14 +714,18 @@ export class RivalManager {
       // Capped rival dust/exhaust particles (player reservation + >42m cull handled in ParticleSystem)
       const spd = Math.hypot(r.physics.vx, r.physics.vy);
       for (const w of r.physics.wheels) {
-        if (w.grounded && (w.skidIntensity > 0.25 || spd > 8.5)) {
+        if (
+          w.grounded &&
+          ((Math.abs(r.physics.vx) > 2.2 && w.skidIntensity > 0.22) || spd > 8.5)
+        ) {
           if (Math.random() < 0.35) {
+            const dirSign = r.physics.vx >= 0 ? 1 : -1;
             particles.spawnDust(
-              w.worldX,
-              w.groundY,
+              w.worldX - dirSign * (w.spec.radius * 0.9),
+              w.groundY + 0.16,
               r.rig.getLaneZ(),
-              -r.physics.vx * 0.22,
-              0.45,
+              -r.physics.vx * 0.24,
+              0.48,
               0.35 + w.skidIntensity * 0.45,
               false
             );

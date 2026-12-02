@@ -345,18 +345,18 @@ const TOD_KEYFRAMES: ToDKeyframe[] = [
   {
     phase: 0.25, // Golden Hour
     label: 'Golden Hour',
-    zenith: new THREE.Color('#16325b'),
-    horizon: new THREE.Color('#f49b56'),
-    sun: new THREE.Color('#ffd59a'),
-    fog: new THREE.Color('#d79066'),
-    key: new THREE.Color('#ffcf96'),
-    hemiSky: new THREE.Color('#7eb2e8'),
+    zenith: new THREE.Color('#1e4f8a'),
+    horizon: new THREE.Color('#f6b272'),
+    sun: new THREE.Color('#ffdf9e'),
+    fog: new THREE.Color('#c89c7e'),
+    key: new THREE.Color('#ffd39e'),
+    hemiSky: new THREE.Color('#8bc2f5'),
     hemiGround: new THREE.Color('#5c4128'),
-    rim: new THREE.Color('#ffe2b8'),
-    sunElev: 0.28,
-    keyInt: 3.15,
-    hemiInt: 1.1,
-    rimInt: 1.4,
+    rim: new THREE.Color('#ffe5bd'),
+    sunElev: 0.30,
+    keyInt: 3.25,
+    hemiInt: 1.15,
+    rimInt: 1.35,
     night: 0.0,
   },
   {
@@ -438,8 +438,8 @@ export function computeTimeOfDayLighting(
   const rimIntRaw = k0.rimInt + (k1.rimInt - k0.rimInt) * smoothT;
   const nightRaw = k0.night + (k1.night - k0.night) * smoothT;
 
-  // Sun sweeps smoothly across sky azimuth
-  const sunAzimuth = 0.25 + Math.sin(phase01 * Math.PI * 2) * 0.42;
+  // Keep solar arc cleanly in the forward sky hemisphere (-Z)
+  const sunAzimuth = 0.12 + Math.sin(phase01 * Math.PI * 2) * 0.24;
 
   // Adapt cleanly to biome character
   const biomeWeight =

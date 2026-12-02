@@ -793,7 +793,14 @@ class ApexRidgeApp {
         return;
       }
 
-      if (code === 'Space' && this.phase === 'playing') {
+      if (
+        (code === 'Space' ||
+          code === 'ArrowUp' ||
+          code === 'ArrowDown' ||
+          code === 'ArrowLeft' ||
+          code === 'ArrowRight') &&
+        this.phase === 'playing'
+      ) {
         e.preventDefault();
       }
 
@@ -1930,15 +1937,20 @@ class ApexRidgeApp {
         const wetHere = isPointOnWetPatch(w.worldX, 0, wetSpans);
         if (wetHere > maxWet) maxWet = wetHere;
       }
-      if (w.grounded && (w.skidIntensity > 0.18 || Math.abs(this.physics.vx) > 6)) {
-        if (Math.random() < 0.45 + w.skidIntensity * 0.5) {
-          const zSide = playerLaneZ + (Math.random() < 0.5 ? 0.9 : -0.9);
+      if (
+        w.grounded &&
+        ((Math.abs(this.physics.vx) > 2.2 && w.skidIntensity > 0.14) ||
+          Math.abs(this.physics.vx) > 6.5)
+      ) {
+        if (Math.random() < 0.42 + w.skidIntensity * 0.45) {
+          const zSide = playerLaneZ + (Math.random() < 0.5 ? 0.85 : -0.85);
+          const dirSign = this.physics.vx >= 0 ? 1 : -1;
           this.particles.spawnDust(
-            w.worldX - 0.2,
-            w.groundY + 0.08,
+            w.worldX - dirSign * (w.spec.radius * 0.92),
+            w.groundY + 0.18,
             zSide,
-            -this.physics.vx * 0.25,
-            0.4,
+            -this.physics.vx * 0.28,
+            0.55,
             0.35 + w.skidIntensity * 0.65
           );
         }
@@ -2731,12 +2743,12 @@ class ApexRidgeApp {
           this.frameId = window.setTimeout(poll, 5);
         } else {
           if (sync) gl.deleteSync(sync);
-          this.frameId = window.setTimeout(cb, 80);
+          this.frameId = window.setTimeout(cb, 12);
         }
       };
-      this.frameId = window.setTimeout(poll, 5);
+      this.frameId = window.setTimeout(poll, 4);
     } else {
-      this.frameId = window.setTimeout(cb, 80);
+      this.frameId = window.setTimeout(cb, 12);
     }
   }
 
