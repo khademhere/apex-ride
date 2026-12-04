@@ -3,6 +3,7 @@ import {
   AiPersonalityId,
   CollectibleItem,
   ControlInput,
+  HazardTelemetryForAI,
   LookAheadSample,
 } from './types';
 import { terrainHeightAt, terrainSlopeAt } from './terrain';
@@ -111,7 +112,8 @@ export class PredictiveAutoplay {
     dt: number,
     ecoMode = false,
     personality: AiPersonalityId = 'safe-explorer',
-    packContext?: AutoplayPackContext
+    packContext?: AutoplayPackContext,
+    hazardContext?: HazardTelemetryForAI
   ): AutoplayOutput {
     const x = physics.x;
     const vx = physics.vx;
@@ -348,7 +350,7 @@ export class PredictiveAutoplay {
 
         const stalledOnHill =
           windowProgress < 2.0 || (vx < 2.5 && slopeNow > 0.10);
-        if (stalledOnHill) {
+        if (stalledOnHill && !hazardContext?.onCollapsingBridge) {
           this.enterRunupBackup(x);
           const attemptBadge = Math.min(3, Math.max(1, this.hillRetryCount));
           return {
@@ -368,7 +370,105 @@ export class PredictiveAutoplay {
     // 5. AIR_ALIGN / STUNT_FLIP (Ballistic Landing-Zone PD Controller)
     // ------------------------------------------------------------------
     if (physics.groundedWheelCount === 0) {
+      // Check Volcanic Geyser updraft behavior while airborne
+      if (hazardContext?.geyserAheadDist !== null && hazardContext?.geyserAheadDist !== undefined && Math.abs(hazardContext.geyserAheadDist) < 3.5 && hazardContext.geyserPhase === 'erupting') {
+        if (personality === 'safe-explorer') {
+          return this.computeAirAlign(physics, 'AIR_ALIGN');
+        }
+      }
       return this.computeAirControl(physics, personality, ecoMode, 'AIR_ALIGN');
+    }
+
+    // ------------------------------------------------------------------
+    // 5.5. Prompt 12 Hazard Tactical Overrides
+    // ------------------------------------------------------------------
+    if (hazardContext) {
+      // A. Collapsing Bridge Sprint: Never RUNUP_BACKUP, maintain 100% throttle + Nitro (>= 18%)
+      if (
+        hazardContext.onCollapsingBridge ||
+        (hazardContext.collapsingBridgeAheadDist !== null && hazardContext.collapsingBridgeAheadDist < 18)
+      ) {
+        this.mode = 'MOMENTUM_CHARGE';
+        const canNitro = !ecoMode && physics.getNitroNorm() >= 18;
+        const targetAngle = Math.max(-0.45, Math.min(0.45, Math.atan(slopeNow) - 0.04));
+        const err = targetAngle - physics.angle;
+        const lean = Math.max(-0.8, Math.min(0.3, err * 3.0 - physics.angularVel * 0.45));
+        return {
+          input: { throttle: 1.0, brake: 0, lean, nitro: canNitro },
+          stateLabel: 'BRIDGE SPRINT',
+          mode: 'MOMENTUM_CHARGE',
+        };
+      }
+
+      // B. Rockslide Boulder Evade: time entry or clear downhill rockfall safely
+      if (
+        hazardContext.boulderAheadDist !== null &&
+        hazardContext.boulderAheadDist >= 1 &&
+        hazardContext.boulderAheadDist <= 26
+      ) {
+        this.mode = 'CREST_FEATHER';
+        const veryClose = hazardContext.boulderAheadDist < 10.5 && vx > 10;
+        const canBurstClear =
+          hazardContext.boulderAheadDist < 6.5 && vx > 13 && !ecoMode && physics.getNitroNorm() >= 25;
+        return {
+          input: {
+            throttle: canBurstClear ? 1.0 : veryClose ? 0.1 : 0.42,
+            brake: veryClose && !canBurstClear ? 0.55 : 0,
+            lean: -0.25,
+            nitro: canBurstClear,
+          },
+          stateLabel: 'BOULDER EVADE',
+          mode: 'CREST_FEATHER',
+        };
+      }
+
+      // C. Aurora Black Ice Feather: smooth throttle cap & gentle pitch damping
+      if (
+        hazardContext.onBlackIce ||
+        (hazardContext.blackIceAheadDist !== null && hazardContext.blackIceAheadDist < 12)
+      ) {
+        this.mode = 'CRUISE';
+        const maxIceSpeed = personality === 'speedrunner' ? 23.0 : 18.5;
+        const throttle = vx > maxIceSpeed ? 0.25 : 0.68;
+        const brake = vx > maxIceSpeed + 4.0 ? 0.22 : 0;
+        const targetAngle = Math.max(-0.35, Math.min(0.35, Math.atan(slopeNow)));
+        const lean = Math.max(
+          -0.65,
+          Math.min(0.45, (targetAngle - physics.angle) * 2.5 - physics.angularVel * 0.45)
+        );
+        return {
+          input: { throttle, brake, lean, nitro: false },
+          stateLabel: 'ICE FEATHER',
+          mode: 'CRUISE',
+        };
+      }
+
+      // D. Volcanic Geyser tactical decision
+      if (
+        hazardContext.geyserAheadDist !== null &&
+        hazardContext.geyserAheadDist > 1.5 &&
+        hazardContext.geyserAheadDist < 18 &&
+        hazardContext.geyserPhase === 'telegraph'
+      ) {
+        if (personality === 'safe-explorer' && vx > 10) {
+          return {
+            input: { throttle: 0.15, brake: 0.55, lean: -0.2, nitro: false },
+            stateLabel: 'CREST FEATHER',
+            mode: 'CREST_FEATHER',
+          };
+        } else if (personality === 'stunt-showman') {
+          return {
+            input: {
+              throttle: 1.0,
+              brake: 0,
+              lean: 0.15,
+              nitro: !ecoMode && physics.getNitroNorm() > 30,
+            },
+            stateLabel: 'MOMENTUM CHARGE',
+            mode: 'MOMENTUM_CHARGE',
+          };
+        }
+      }
     }
 
     // ------------------------------------------------------------------

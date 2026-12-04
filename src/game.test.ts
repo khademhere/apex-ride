@@ -71,6 +71,21 @@ import {
   pickRivalVehicles,
   sanitizePackConfig,
 } from './rivals';
+import {
+  DEFAULT_HAZARD_CONFIG,
+  computeDynamicWeatherState,
+  normalizeWeatherMode,
+  sanitizeHazardConfig,
+} from './dynamicWeather';
+import {
+  evaluateGeyserPhaseAtTime,
+  getBlackIceZonesForChunk,
+  getGeyserVentForChunk,
+  getRockslideZoneForChunk,
+  isCollapsingBridgeChunk,
+  shouldChunkHaveRockslide,
+  shouldDelayBridgeCollapseForTrailingCar,
+} from './hazards';
 
 test('terrain height curve starts flat at spawn and maintains driveable slopes', () => {
   assert.equal(terrainHeightAt(0), 0);
@@ -1039,5 +1054,222 @@ test('time-of-day dynamic solar arc remains in forward sky hemisphere', () => {
   assert.equal(frame0.label, 'Golden Hour');
   assert.ok(frame0.sunElevation > 0.25);
 });
+
+test('sanitizeHazardConfig migrates legacy dynamic weather and guards corrupt values', () => {
+  assert.deepEqual(sanitizeHazardConfig(null), DEFAULT_HAZARD_CONFIG);
+  assert.equal(normalizeWeatherMode('dynamic'), 'dynamic-fronts');
+  assert.equal(normalizeWeatherMode('storm-lock'), 'storm-lock');
+  assert.equal(normalizeWeatherMode('clear'), 'clear');
+
+  const cleaned = sanitizeHazardConfig({
+    intensity: 'mega-chaos',
+    weatherMode: 'dynamic',
+    photosensitivitySafe: 1,
+  });
+  assert.equal(cleaned.intensity, 'standard');
+  assert.equal(cleaned.weatherMode, 'dynamic-fronts');
+  assert.equal(cleaned.photosensitivitySafe, true);
+});
+
+test('deterministic biome hazards respect distance gates, biome exclusivity, and pack trailing hold', () => {
+  setActiveTerrainSeed(DEFAULT_SEED_CODE);
+
+  // Collapsing bridges gated past 600m (chunkIndex >= 13)
+  assert.equal(isCollapsingBridgeChunk(5, 12345, 'extreme'), false);
+  assert.equal(isCollapsingBridgeChunk(13, 12345, 'off'), false);
+  let foundCollapsing = false;
+  for (let c = 13; c < 30; c++) {
+    if (isCollapsingBridgeChunk(c, 12345, 'standard')) {
+      foundCollapsing = true;
+      break;
+    }
+  }
+  assert.equal(foundCollapsing, true, 'Collapsing bridge appears past 600m');
+
+  // Pack-race trailing hold prevents collapse while rival is within 28m behind leader
+  assert.equal(shouldDelayBridgeCollapseForTrailingCar(700, 712, [712, 686]), true);
+  assert.equal(shouldDelayBridgeCollapseForTrailingCar(700, 712, [712, 660]), false);
+
+  // Rockslides gated to Alpine & Cyber-Canyon past 300m on downhill slopes
+  assert.equal(shouldChunkHaveRockslide(3, 'alpine', 12345, 'extreme'), false);
+  assert.equal(shouldChunkHaveRockslide(10, 'volcanic', 12345, 'extreme'), false);
+  let rockslide = null;
+  for (let c = 7; c < 45; c++) {
+    rockslide = getRockslideZoneForChunk(c, 'alpine', 12345, 'extreme');
+    if (rockslide) break;
+  }
+  assert.ok(rockslide !== null && rockslide.slopeX >= 300);
+
+  // Volcanic thermal geysers gated to volcanic past 250m and cycle dormant/telegraph/erupting
+  assert.equal(getGeyserVentForChunk(7, 'alpine', 12345, 'standard'), null);
+  let vent = null;
+  for (let c = 6; c < 25; c++) {
+    vent = getGeyserVentForChunk(c, 'volcanic', 12345, 'extreme');
+    if (vent) break;
+  }
+  assert.ok(vent !== null && vent.x >= 250);
+  const seenPhases = new Set<string>();
+  for (let t = 0; t <= 12; t += 0.3) {
+    seenPhases.add(evaluateGeyserPhaseAtTime(t, vent.id, 12345, 'standard').phase);
+  }
+  assert.equal(seenPhases.has('dormant'), true);
+  assert.equal(seenPhases.has('telegraph'), true);
+  assert.equal(seenPhases.has('erupting'), true);
+
+  // Aurora black ice gated to aurora past 200m
+  assert.deepEqual(getBlackIceZonesForChunk(6, 'monsoon', 12345, 'extreme'), []);
+  let iceZones: ReturnType<typeof getBlackIceZonesForChunk> = [];
+  for (let c = 5; c < 18; c++) {
+    iceZones = getBlackIceZonesForChunk(c, 'aurora', 12345, 'standard');
+    if (iceZones.length > 0) break;
+  }
+  assert.ok(iceZones.length > 0 && iceZones[0].endX - iceZones[0].startX >= 22);
+});
+
+test('dynamic weather fronts cycle all 4 storm stages and apply wind and black-ice physics modifiers', () => {
+  const seenStages = new Set<string>();
+  let minGrip = 1.0;
+  let maxWind = 0;
+  for (let t = 0; t <= 145; t += 2.0) {
+    const ws = computeDynamicWeatherState(t, 'dynamic-fronts', 'monsoon', 98765, 'standard');
+    seenStages.add(ws.stage);
+    minGrip = Math.min(minGrip, ws.globalGripMult);
+    maxWind = Math.max(maxWind, ws.windSpeedMs);
+  }
+  assert.deepEqual(
+    ['clear', 'overcast', 'peak-storm', 'sunbreak'].every((s) => seenStages.has(s)),
+    true
+  );
+  assert.ok(minGrip < 0.9, `Storm front scales grip down (${minGrip.toFixed(2)})`);
+  assert.ok(maxWind > 0, 'Wind gust activates during weather cycle');
+
+  const clearWs = computeDynamicWeatherState(75, 'clear', 'monsoon', 98765, 'off');
+  assert.equal(clearWs.stage, 'clear');
+  assert.equal(clearWs.globalGripMult, 1.0);
+  assert.equal(clearWs.precipDensity, 0);
+
+  // Headwind vs tailwind & Black-Ice 0.55x grip test
+  const tailCar = new VehiclePhysics('baja-truck');
+  const headCar = new VehiclePhysics('baja-truck');
+  const iceCar = new VehiclePhysics('baja-truck');
+  for (let i = 0; i < 120 * 2.5; i++) {
+    tailCar.step({ throttle: 1, brake: 0, lean: 0 }, [], FIXED_DT, undefined, {
+      windVx: 14,
+      globalGripMult: 1.0,
+      localGripMult: 1.0,
+      externalAccelY: 0,
+      externalPitchTorque: 0,
+    });
+    headCar.step({ throttle: 1, brake: 0, lean: 0 }, [], FIXED_DT, undefined, {
+      windVx: -14,
+      globalGripMult: 1.0,
+      localGripMult: 1.0,
+      externalAccelY: 0,
+      externalPitchTorque: 0,
+    });
+    iceCar.step({ throttle: 1, brake: 0, lean: 0 }, [], FIXED_DT, undefined, {
+      windVx: 0,
+      globalGripMult: 1.0,
+      localGripMult: 0.55,
+      externalAccelY: 0,
+      externalPitchTorque: 0,
+    });
+  }
+  assert.ok(tailCar.vx > headCar.vx + 1.0, 'Tailwind achieves higher speed than headwind');
+  assert.ok(tailCar.distance > iceCar.distance, 'Black-ice 0.55x grip reduces traction drive distance');
+});
+
+test('autoplay enters BRIDGE SPRINT, BOULDER EVADE, ICE FEATHER and replay copies hazard snapshots', () => {
+  const phys = new VehiclePhysics('baja-truck');
+  phys.x = 650;
+  phys.vx = 16;
+  phys.groundedCount = 2;
+  phys.groundedWheelCount = 2;
+  phys.totalWheelCount = 2;
+  phys.nitro = phys.nitroCapacity;
+
+  const ai = new PredictiveAutoplay();
+  const outBridge = ai.compute(phys, [], FIXED_DT, false, 'speedrunner', undefined, {
+    boulderAheadDist: null,
+    boulderSpeedVx: 0,
+    onCollapsingBridge: true,
+    collapsingBridgeAheadDist: 0,
+    onBlackIce: false,
+    blackIceAheadDist: null,
+    geyserAheadDist: null,
+    geyserPhase: null,
+    windSpeedMs: 0,
+    windDirection: 0,
+  });
+  assert.equal(outBridge.stateLabel, 'BRIDGE SPRINT');
+  assert.equal(outBridge.input.throttle, 1.0);
+
+  const outBoulder = ai.compute(phys, [], FIXED_DT, false, 'safe-explorer', undefined, {
+    boulderAheadDist: 16,
+    boulderSpeedVx: -9,
+    onCollapsingBridge: false,
+    collapsingBridgeAheadDist: null,
+    onBlackIce: false,
+    blackIceAheadDist: null,
+    geyserAheadDist: null,
+    geyserPhase: null,
+    windSpeedMs: 0,
+    windDirection: 0,
+  });
+  assert.equal(outBoulder.stateLabel, 'BOULDER EVADE');
+
+  const outIce = ai.compute(phys, [], FIXED_DT, false, 'stunt-showman', undefined, {
+    boulderAheadDist: null,
+    boulderSpeedVx: 0,
+    onCollapsingBridge: false,
+    collapsingBridgeAheadDist: null,
+    onBlackIce: true,
+    blackIceAheadDist: 0,
+    geyserAheadDist: null,
+    geyserPhase: null,
+    windSpeedMs: 0,
+    windDirection: 0,
+  });
+  assert.equal(outIce.stateLabel, 'ICE FEATHER');
+  assert.ok(outIce.input.throttle <= 0.7);
+  assert.equal(classifyWheelSurface(true, 260, 'aurora', false, true), 'ICE');
+
+  // Replay ring buffer preserves hazard boulder and bridge bitmask snapshots
+  const buf = new ReplayRingBuffer();
+  buf.recordStep(1 / 60, (slot) => {
+    slot.t = 12.5;
+    slot.hazards.windSpeedMs = 11.5;
+    slot.hazards.windDirection = -1;
+    slot.hazards.stormIntensity = 0.92;
+    slot.hazards.collapsedPlankBits = 0b10110;
+    slot.hazards.collapsedSpanStartX = 640;
+    slot.hazards.boulders[0].active = true;
+    slot.hazards.boulders[0].x = 412;
+    slot.hazards.boulders[0].y = 14.2;
+  });
+  const outFrame = {
+    ...buf['frames'][0],
+    wheelOffsets: [0, 0, 0] as [number, number, number],
+    wheelSpins: [0, 0, 0] as [number, number, number],
+    wheelGrounded: [true, true, false] as [boolean, boolean, boolean],
+    ghostWheelOffsets: [0, 0, 0] as [number, number, number],
+    rivals: [
+      { ...buf['frames'][0].rivals[0], wheelOffsets: [0, 0, 0] as [number, number, number], wheelSpins: [0, 0, 0] as [number, number, number] },
+      { ...buf['frames'][0].rivals[1], wheelOffsets: [0, 0, 0] as [number, number, number], wheelSpins: [0, 0, 0] as [number, number, number] },
+      { ...buf['frames'][0].rivals[2], wheelOffsets: [0, 0, 0] as [number, number, number], wheelSpins: [0, 0, 0] as [number, number, number] },
+    ] as [ReplayRingBuffer['frames'][0]['rivals'][0], ReplayRingBuffer['frames'][0]['rivals'][1], ReplayRingBuffer['frames'][0]['rivals'][2]],
+    hazards: {
+      ...buf['frames'][0].hazards,
+      boulders: buf['frames'][0].hazards.boulders.map((b) => ({ ...b })),
+    },
+  };
+  buf.sampleAtOffset(0, outFrame);
+  assert.equal(outFrame.hazards.windSpeedMs, 11.5);
+  assert.equal(outFrame.hazards.windDirection, -1);
+  assert.equal(outFrame.hazards.collapsedPlankBits, 0b10110);
+  assert.equal(outFrame.hazards.boulders[0].active, true);
+  assert.equal(outFrame.hazards.boulders[0].x, 412);
+});
+
 
 

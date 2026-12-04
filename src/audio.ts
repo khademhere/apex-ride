@@ -352,15 +352,23 @@ export class ProceduralAudioEngine {
     this.slipstreamCharge = Math.max(0, Math.min(1, charge));
   }
 
-  public updateAmbientSpeed(speedMs: number): void {
+  public updateAmbientSpeed(speedMs: number, windSpeedMs = 0, stormIntensity = 0): void {
     if (!this.initialized || !this.ctx || !this.windGain || !this.windFilter) return;
     const now = this.ctx.currentTime;
     const norm = Math.max(0, Math.min(1, speedMs / 34));
+    const gustNorm = Math.max(0, Math.min(1, windSpeedMs / 14));
+    const stormNorm = Math.max(0, Math.min(1, stormIntensity));
     const draftBoost = this.slipstreamCharge;
-    this.windFilter.frequency.setTargetAtTime(280 + norm * 1450 + draftBoost * 920, now, 0.06);
-    this.windFilter.Q.setTargetAtTime(0.85 + draftBoost * 2.2, now, 0.06);
+    this.windFilter.frequency.setTargetAtTime(
+      280 + norm * 1450 + draftBoost * 920 + gustNorm * 780 + stormNorm * 350,
+      now,
+      0.06
+    );
+    this.windFilter.Q.setTargetAtTime(0.85 + draftBoost * 2.2 + gustNorm * 0.9, now, 0.06);
     this.windGain.gain.setTargetAtTime(
-      this.suspendedForPause ? 0.005 : 0.012 + norm * 0.095 + draftBoost * 0.075,
+      this.suspendedForPause
+        ? 0.005
+        : 0.012 + norm * 0.095 + draftBoost * 0.075 + gustNorm * 0.08 + stormNorm * 0.04,
       now,
       0.06
     );
@@ -632,6 +640,124 @@ export class ProceduralAudioEngine {
       osc.start(t0);
       osc.stop(t0 + 0.23);
     });
+  }
+
+  public playRockslideRumble(gain = 0.5): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || !this.noiseBuf || this.muted) return;
+    const now = this.ctx.currentTime;
+    const gScale = Math.max(0.1, Math.min(1, gain));
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(160, now);
+    filter.frequency.exponentialRampToValueAtTime(75, now + 0.42);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.24 * gScale, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.46);
+  }
+
+  public playBridgeSnap(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || !this.noiseBuf || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(980, now);
+    filter.frequency.exponentialRampToValueAtTime(280, now + 0.14);
+    filter.Q.value = 1.8;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.22, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.16);
+  }
+
+  public playGeyserHiss(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || !this.noiseBuf || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.setValueAtTime(2200, now);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.01, now);
+    g.gain.linearRampToValueAtTime(0.14, now + 0.15);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.68);
+  }
+
+  public playGeyserRoar(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || !this.noiseBuf || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(460, now);
+    filter.frequency.exponentialRampToValueAtTime(160, now + 0.75);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.02, now);
+    g.gain.linearRampToValueAtTime(0.28, now + 0.1);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.82);
+  }
+
+  public playIceSlipTick(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || !this.noiseBuf || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(3400, now);
+    filter.Q.value = 3.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.06, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.1);
+  }
+
+  public playThunderRoll(delaySec = 0.9, gain = 0.75): void {
+    if (!this.initialized || !this.ctx || !this.ambientGain || !this.noiseBuf || this.muted) return;
+    const start = this.ctx.currentTime + Math.max(0.05, delaySec);
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(185, start);
+    filter.frequency.exponentialRampToValueAtTime(52, start + 1.35);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, start);
+    g.gain.linearRampToValueAtTime(0.32 * Math.max(0.2, Math.min(1, gain)), start + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.001, start + 1.45);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.ambientGain);
+    src.start(start);
+    src.stop(start + 1.48);
   }
 
   public dispose(): void {

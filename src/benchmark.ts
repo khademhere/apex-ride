@@ -4,6 +4,7 @@ import {
   BiomeId,
   GameModeId,
   GraphicsPreset,
+  HazardConfig,
   PackRaceConfig,
   ResolutionScale,
   TimeOfDayMode,
@@ -155,6 +156,7 @@ export interface BenchmarkSnapshotState {
   weatherMode: WeatherMode;
   timeOfDayMode: TimeOfDayMode;
   packConfig: PackRaceConfig;
+  hazardConfig: HazardConfig;
   cameraMode: 'action' | 'chase' | 'side' | 'director';
   autoplay: boolean;
 }

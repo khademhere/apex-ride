@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { ReplayCameraMode, ReplayRivalSnapshot } from './types';
+import {
+  ReplayBoulderSnapshot,
+  ReplayCameraMode,
+  ReplayHazardSnapshot,
+  ReplayRivalSnapshot,
+} from './types';
 import { normalizeShortestAngleDelta } from './ghost';
 
 export const REPLAY_CAPACITY = 600; // 10.0 seconds at 60 Hz
@@ -19,6 +24,23 @@ function createEmptyRivalSnapshot(): ReplayRivalSnapshot {
     wheelOffsets: [0, 0, 0],
     wheelSpins: [0, 0, 0],
     nitroIntensity: 0,
+  };
+}
+
+function createEmptyHazardSnapshot(): ReplayHazardSnapshot {
+  const boulders: ReplayBoulderSnapshot[] = [];
+  for (let i = 0; i < 8; i++) {
+    boulders.push({ active: false, x: 0, y: -9999, rot: 0, radius: 0.85 });
+  }
+  return {
+    stormIntensity: 0,
+    lightningGlow: 0,
+    windSpeedMs: 0,
+    windDirection: 0,
+    geyserPulse: 0,
+    boulders,
+    collapsedPlankBits: 0,
+    collapsedSpanStartX: -9999,
   };
 }
 
@@ -50,6 +72,7 @@ export interface ReplayFrame {
   ghostWheelSpin: number;
   ghostBoost: boolean;
   rivals: [ReplayRivalSnapshot, ReplayRivalSnapshot, ReplayRivalSnapshot];
+  hazards: ReplayHazardSnapshot;
 }
 
 function createEmptyReplayFrame(): ReplayFrame {
@@ -85,6 +108,7 @@ function createEmptyReplayFrame(): ReplayFrame {
       createEmptyRivalSnapshot(),
       createEmptyRivalSnapshot(),
     ],
+    hazards: createEmptyHazardSnapshot(),
   };
 }
 
@@ -218,6 +242,29 @@ export class ReplayRingBuffer {
         ro.nitroIntensity = lerp(ra.nitroIntensity, rb.nitroIntensity);
       }
     }
+
+    if (out.hazards && a.hazards && b.hazards) {
+      out.hazards.stormIntensity = lerp(a.hazards.stormIntensity, b.hazards.stormIntensity);
+      out.hazards.lightningGlow = lerp(a.hazards.lightningGlow, b.hazards.lightningGlow);
+      out.hazards.windSpeedMs = lerp(a.hazards.windSpeedMs, b.hazards.windSpeedMs);
+      out.hazards.windDirection = alpha < 0.5 ? a.hazards.windDirection : b.hazards.windDirection;
+      out.hazards.geyserPulse = lerp(a.hazards.geyserPulse, b.hazards.geyserPulse);
+      out.hazards.collapsedPlankBits =
+        alpha < 0.5 ? a.hazards.collapsedPlankBits : b.hazards.collapsedPlankBits;
+      out.hazards.collapsedSpanStartX =
+        alpha < 0.5 ? a.hazards.collapsedSpanStartX : b.hazards.collapsedSpanStartX;
+      for (let i = 0; i < 8; i++) {
+        const ba = a.hazards.boulders[i];
+        const bb = b.hazards.boulders[i];
+        const bo = out.hazards.boulders[i];
+        if (!ba || !bb || !bo) continue;
+        bo.active = alpha < 0.5 ? ba.active : bb.active;
+        bo.x = ba.active && bb.active ? lerp(ba.x, bb.x) : (alpha < 0.5 ? ba.x : bb.x);
+        bo.y = ba.active && bb.active ? lerp(ba.y, bb.y) : (alpha < 0.5 ? ba.y : bb.y);
+        bo.rot = ba.active && bb.active ? lerp(ba.rot, bb.rot) : (alpha < 0.5 ? ba.rot : bb.rot);
+        bo.radius = alpha < 0.5 ? ba.radius : bb.radius;
+      }
+    }
     return true;
   }
 
@@ -267,6 +314,25 @@ export class ReplayRingBuffer {
           rd.wheelSpins[w] = rs.wheelSpins[w];
         }
         rd.nitroIntensity = rs.nitroIntensity;
+      }
+    }
+    if (dst.hazards && src.hazards) {
+      dst.hazards.stormIntensity = src.hazards.stormIntensity;
+      dst.hazards.lightningGlow = src.hazards.lightningGlow;
+      dst.hazards.windSpeedMs = src.hazards.windSpeedMs;
+      dst.hazards.windDirection = src.hazards.windDirection;
+      dst.hazards.geyserPulse = src.hazards.geyserPulse;
+      dst.hazards.collapsedPlankBits = src.hazards.collapsedPlankBits;
+      dst.hazards.collapsedSpanStartX = src.hazards.collapsedSpanStartX;
+      for (let i = 0; i < 8; i++) {
+        const bs = src.hazards.boulders[i];
+        const bd = dst.hazards.boulders[i];
+        if (!bs || !bd) continue;
+        bd.active = bs.active;
+        bd.x = bs.x;
+        bd.y = bs.y;
+        bd.rot = bs.rot;
+        bd.radius = bs.radius;
       }
     }
   }

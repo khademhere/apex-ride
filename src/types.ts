@@ -8,7 +8,116 @@ export type VehicleId =
 export type CameraMode = 'action' | 'chase' | 'side' | 'director';
 export type GraphicsPreset = 'high' | 'ultra' | 'cinema';
 export type ResolutionScale = 1.0 | 1.5 | 2.0;
-export type WeatherMode = 'clear' | 'dynamic';
+export type HazardIntensity = 'off' | 'standard' | 'extreme';
+export type WeatherModeId = 'clear' | 'dynamic-fronts' | 'storm-lock';
+export type WeatherMode = WeatherModeId | 'dynamic';
+export type StormStageId = 'clear' | 'overcast' | 'peak-storm' | 'sunbreak';
+
+export interface HazardConfig {
+  intensity: HazardIntensity;
+  weatherMode: WeatherModeId;
+  photosensitivitySafe: boolean;
+}
+
+export interface BoulderState {
+  active: boolean;
+  zoneId: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  omega: number;
+  radius: number;
+  bouncedOnce: boolean;
+}
+
+export interface CollapsingBridgePlank {
+  index: number;
+  x: number;
+  baseY: number;
+  slope: number;
+  y: number;
+  vy: number;
+  rot: number;
+  vRot: number;
+  loadTimer: number;
+  detached: boolean;
+  restoreTimer: number;
+}
+
+export interface GeyserVentState {
+  id: number;
+  x: number;
+  y: number;
+  phase: 'dormant' | 'telegraph' | 'erupting';
+  phaseTimer: number;
+  intensity: number;
+}
+
+export interface WindGustState {
+  active: boolean;
+  direction: -1 | 0 | 1;
+  speedMs: number;
+  targetSpeedMs: number;
+  remainingSec: number;
+}
+
+export interface BlackIceZone {
+  id: number;
+  startX: number;
+  endX: number;
+}
+
+export interface HazardTelemetryForAI {
+  boulderAheadDist: number | null;
+  boulderSpeedVx: number;
+  onCollapsingBridge: boolean;
+  collapsingBridgeAheadDist: number | null;
+  onBlackIce: boolean;
+  blackIceAheadDist: number | null;
+  geyserAheadDist: number | null;
+  geyserPhase: 'dormant' | 'telegraph' | 'erupting' | null;
+  windSpeedMs: number;
+  windDirection: -1 | 0 | 1;
+}
+
+export interface DynamicWeatherState {
+  mode: WeatherModeId;
+  stage: StormStageId;
+  stormIntensity: number; // 0..1
+  cloudDensityMult: number;
+  cloudDarken: number;
+  puddleRoughness: number;
+  puddleOpacity: number;
+  globalGripMult: number;
+  precipDensity: number;
+  windSpeedMs: number;
+  windDirection: -1 | 0 | 1;
+  lightningFlashDue: boolean;
+  lightningGlow: number;
+  thunderDelaySec: number;
+}
+
+export interface ReplayBoulderSnapshot {
+  active: boolean;
+  x: number;
+  y: number;
+  rot: number;
+  radius: number;
+}
+
+export interface ReplayHazardSnapshot {
+  stormIntensity: number;
+  lightningGlow: number;
+  windSpeedMs: number;
+  windDirection: -1 | 0 | 1;
+  geyserPulse: number;
+  boulders: ReplayBoulderSnapshot[];
+  collapsedPlankBits: number;
+  collapsedSpanStartX: number;
+}
+
 export type TimeOfDayMode = 'dynamic' | 'dawn' | 'golden' | 'twilight' | 'midnight';
 export type UpgradeStatKey = 'engine' | 'suspension' | 'tires' | 'turbo';
 export type ReplayCameraMode = 'recorded' | CameraMode;
@@ -87,6 +196,9 @@ export type AIStateLabel =
   | 'BRIDGE CROSS'
   | 'STUNT FLIP'
   | 'SLIPSTREAM PASS'
+  | 'BRIDGE SPRINT'
+  | 'BOULDER EVADE'
+  | 'ICE FEATHER'
   | `RUN-UP BACKUP (${number}/3)`
   | 'MANUAL';
 
@@ -428,6 +540,14 @@ export interface TelemetrySnapshot {
   packConfig: PackRaceConfig;
   packSummary: PackTelemetrySummary;
   photoFocusLabel: string;
+  // Prompt 12 additions
+  hazardConfig: HazardConfig;
+  stormStage: StormStageId;
+  stormIntensity: number;
+  windSpeedMs: number;
+  windDirection: -1 | 0 | 1;
+  rockslideWarningActive: boolean;
+  activeHazardTag: string;
 }
 
 export type WearKind = 'mud' | 'ash' | 'canyon-dust' | 'frost';

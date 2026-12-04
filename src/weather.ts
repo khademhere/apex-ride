@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { BiomeId, GraphicsPreset, WeatherMode } from './types';
+import { BiomeId, DynamicWeatherState, GraphicsPreset, WeatherMode, WeatherModeId } from './types';
 import { VehiclePhysics } from './physics';
+import { normalizeWeatherMode } from './dynamicWeather';
 import {
   CHUNK_WIDTH,
   createMulberry32,
@@ -128,9 +129,11 @@ export class WeatherSystem {
   private sprayCursor = 0;
 
   private biomeId: BiomeId;
-  private weatherMode: WeatherMode = 'dynamic';
+  private weatherMode: WeatherModeId = 'dynamic-fronts';
   private preset: GraphicsPreset = 'ultra';
   private activePrecipCount = 240;
+  private frontPrecipScale = 1.0;
+  private frontWindVx = 0;
 
   constructor(renderer: THREE.WebGLRenderer, isSoftwareGl: boolean, initialBiome: BiomeId) {
     this.biomeId = initialBiome;
@@ -362,16 +365,30 @@ export class WeatherSystem {
     this.preset = preset;
     this.activePrecipCount =
       preset === 'high' ? 140 : preset === 'ultra' ? 240 : MAX_PRECIP;
-    this.precipMesh.count = this.activePrecipCount;
+    this.precipMesh.count = Math.round(this.activePrecipCount * this.frontPrecipScale);
   }
 
   public setWeatherMode(mode: WeatherMode): void {
-    this.weatherMode = mode;
-    this.precipGroup.visible = mode === 'dynamic';
+    this.weatherMode = normalizeWeatherMode(mode);
+    this.precipGroup.visible = this.weatherMode !== 'clear';
   }
 
-  public getWeatherMode(): WeatherMode {
+  public getWeatherMode(): WeatherModeId {
     return this.weatherMode;
+  }
+
+  public applyDynamicFront(state: DynamicWeatherState): void {
+    this.weatherMode = state.mode;
+    this.precipGroup.visible = state.mode !== 'clear';
+    this.frontPrecipScale = state.mode === 'clear' ? 0 : state.precipDensity;
+    this.frontWindVx = state.windDirection * state.windSpeedMs;
+    this.precipMesh.count = Math.round(this.activePrecipCount * this.frontPrecipScale);
+
+    // Blend puddle roughness & opacity dynamically while preserving icy mirror specularity in Aurora
+    if (this.biomeId !== 'aurora') {
+      this.wetMaterial.roughness = state.puddleRoughness;
+      this.wetMaterial.opacity = state.puddleOpacity;
+    }
   }
 
   public setBiome(biomeId: BiomeId): void {
@@ -665,39 +682,48 @@ export class WeatherSystem {
     }
 
     // 4. Update dynamic atmospheric weather volume centered around camera
-    if (this.weatherMode !== 'dynamic') return;
+    if (this.weatherMode === 'clear') return;
 
-    for (let i = 0; i < this.activePrecipCount; i++) {
+    const countNow = this.precipMesh.count;
+    const windVx = this.frontWindVx;
+    for (let i = 0; i < countNow; i++) {
       const s = this.precipPool[i];
       s.phase += dt;
 
       if (this.biomeId === 'alpine') {
-        // Gentle golden mountain pollen / sunlit air motes
-        s.x -= (1.1 + Math.sin(s.phase * 1.2 + i) * 0.45) * dt;
-        s.y += Math.sin(s.phase * 1.6 + i) * 0.45 * dt;
-        _dummy.rotation.set(s.phase, s.phase * 0.6, 0);
-        _dummy.scale.setScalar(0.055 * s.scale);
+        // Mountain pollen or storm-front squall rain
+        if (this.frontPrecipScale > 0.65) {
+          s.x += (windVx * 1.15 - 6.5) * dt;
+          s.y -= 26.0 * dt;
+          _dummy.rotation.set(0, 0, Math.atan2(windVx - 6.5, 26));
+          _dummy.scale.set(0.026, 0.92 * s.scale, 0.026);
+        } else {
+          s.x += (windVx * 0.45 - 1.1 - Math.sin(s.phase * 1.2 + i) * 0.45) * dt;
+          s.y += Math.sin(s.phase * 1.6 + i) * 0.45 * dt;
+          _dummy.rotation.set(s.phase, s.phase * 0.6, 0);
+          _dummy.scale.setScalar(0.055 * s.scale);
+        }
       } else if (this.biomeId === 'monsoon') {
         // Heavier wind-driven angled monsoon rain streaks catching headlights
-        s.x -= 8.4 * dt;
+        s.x += (windVx * 1.15 - 6.2) * dt;
         s.y -= 31.0 * dt;
-        _dummy.rotation.set(0, 0, -0.27);
+        _dummy.rotation.set(0, 0, Math.atan2(windVx - 6.2, 31));
         _dummy.scale.set(0.028, 1.08 * s.scale, 0.028);
       } else if (this.biomeId === 'cyber-canyon') {
-        // Sunlit drifting red-amber canyon dust motes
-        s.x -= (2.4 + Math.sin(s.phase * 1.4 + i) * 0.9) * dt;
+        // Sunlit drifting red-amber canyon dust motes pushed by gusts
+        s.x += (windVx * 0.85 - 2.4 + Math.sin(s.phase * 1.4 + i) * 0.9) * dt;
         s.y += Math.sin(s.phase * 1.8 + i) * 0.75 * dt;
         _dummy.rotation.set(s.phase * 1.2, s.phase * 0.9, 0);
         _dummy.scale.setScalar(0.075 * s.scale);
       } else if (this.biomeId === 'volcanic') {
-        // Rising glowing cinders / ash motes
-        s.x += Math.sin(s.phase * 2.2 + i) * 1.6 * dt;
+        // Rising glowing cinders / ash motes blown sideways in gusts
+        s.x += (windVx * 0.75 + Math.sin(s.phase * 2.2 + i) * 1.6) * dt;
         s.y += (2.4 + s.scale * 1.4) * dt;
         _dummy.rotation.set(s.phase * 2, s.phase * 1.4, 0);
         _dummy.scale.setScalar(0.08 * s.scale);
       } else {
-        // Layered drifting 3D snowflakes
-        s.x -= (2.8 + Math.sin(s.phase + i) * 0.9) * dt;
+        // Layered drifting 3D snowflakes slanted by wind gusts
+        s.x += (windVx * 0.9 - 2.8 + Math.sin(s.phase + i) * 0.9) * dt;
         s.y -= (3.8 + s.scale * 1.1) * dt;
         _dummy.rotation.set(s.phase, s.phase * 0.7, 0);
         _dummy.scale.setScalar(0.085 * s.scale);

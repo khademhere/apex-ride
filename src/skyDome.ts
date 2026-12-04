@@ -21,6 +21,8 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform float uIsNight;
   uniform float uCloudSteps;
   uniform float uCloudDensity;
+  uniform float uCloudDarken;
+  uniform float uLightningGlow;
   uniform float uVolcanicHaze;
   uniform float uCyberHaze;
   varying vec3 vWorldDir;
@@ -125,8 +127,9 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       float cosTheta = dot(dir, sunDir);
       float phase = 0.55 + hgPhase(cosTheta, 0.58) * 1.65;
 
-      vec3 cloudBaseAmbient = mix(uHorizon, uZenith, 0.42) * (1.0 - uIsNight * 0.65);
-      vec3 sunLightCol = mix(uSunColor, vec3(1.0, 0.95, 0.90), 0.35) * (1.05 - uIsNight * 0.72);
+      vec3 cloudBaseAmbient = mix(uHorizon, uZenith, 0.42) * (1.0 - uIsNight * 0.65) * (1.0 - uCloudDarken * 0.62);
+      vec3 sunLightCol = mix(uSunColor, vec3(1.0, 0.95, 0.90), 0.35) * (1.05 - uIsNight * 0.72) * (1.0 - uCloudDarken * 0.45);
+      cloudBaseAmbient += vec3(0.45, 0.65, 0.95) * uLightningGlow * 0.55;
 
       for (int i = 0; i < 6; i++) {
         if (float(i) >= cloudSteps) break;
@@ -152,6 +155,10 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       float horizonFade = smoothstep(0.025, 0.18, dir.y);
       vec3 cloudFinal = mix(sky, cloudAccum + sky * transmittance, horizonFade);
       sky = mix(sky, cloudFinal, 0.92);
+    }
+
+    if (uLightningGlow > 0.005) {
+      sky += vec3(0.45, 0.65, 0.95) * uLightningGlow * 0.24 * smoothstep(0.0, 0.55, dir.y);
     }
 
     // Volcanic caldera / Cyber Canyon glowing atmospheric horizon mist
@@ -182,11 +189,14 @@ export class SkyDome {
     uIsNight: { value: number };
     uCloudSteps: { value: number };
     uCloudDensity: { value: number };
+    uCloudDarken: { value: number };
+    uLightningGlow: { value: number };
     uVolcanicHaze: { value: number };
     uCyberHaze: { value: number };
   };
 
   private readonly groundBounceColor = new THREE.Color(0x6c7a89);
+  private baseCloudDensity = 0.85;
 
   constructor(isSoftwareGl: boolean) {
     this.uniforms = {
@@ -197,8 +207,10 @@ export class SkyDome {
       uTime: { value: 0 },
       uAurora: { value: 0 },
       uIsNight: { value: 0 },
-      uCloudSteps: { value: isSoftwareGl ? 3 : 6 },
+      uCloudSteps: { value: isSoftwareGl ? 2 : 6 },
       uCloudDensity: { value: 0.85 },
+      uCloudDarken: { value: 0 },
+      uLightningGlow: { value: 0 },
       uVolcanicHaze: { value: 0 },
       uCyberHaze: { value: 0 },
     };
@@ -221,7 +233,9 @@ export class SkyDome {
   }
 
   public setPreset(preset: GraphicsPreset, isSoftwareGl: boolean): void {
-    if (isSoftwareGl || preset === 'high') {
+    if (isSoftwareGl) {
+      this.uniforms.uCloudSteps.value = 2;
+    } else if (preset === 'high') {
       this.uniforms.uCloudSteps.value = 3;
     } else {
       this.uniforms.uCloudSteps.value = 6;
@@ -235,26 +249,33 @@ export class SkyDome {
     switch (biomeId) {
       case 'volcanic':
         this.groundBounceColor.set('#5a2614');
-        this.uniforms.uCloudDensity.value = 0.78;
+        this.baseCloudDensity = 0.78;
         break;
       case 'aurora':
         this.groundBounceColor.set('#7fa2bf');
-        this.uniforms.uCloudDensity.value = 0.62;
+        this.baseCloudDensity = 0.62;
         break;
       case 'cyber-canyon':
         this.groundBounceColor.set('#a8563a');
-        this.uniforms.uCloudDensity.value = 0.68;
+        this.baseCloudDensity = 0.68;
         break;
       case 'monsoon':
         this.groundBounceColor.set('#3e4e42');
-        this.uniforms.uCloudDensity.value = 1.05;
+        this.baseCloudDensity = 1.05;
         break;
       case 'alpine':
       default:
         this.groundBounceColor.set('#6e6858');
-        this.uniforms.uCloudDensity.value = 0.85;
+        this.baseCloudDensity = 0.85;
         break;
     }
+    this.uniforms.uCloudDensity.value = this.baseCloudDensity;
+  }
+
+  public setWeatherVisuals(cloudDensityMult: number, cloudDarken: number, lightningGlow: number): void {
+    this.uniforms.uCloudDensity.value = this.baseCloudDensity * cloudDensityMult;
+    this.uniforms.uCloudDarken.value = Math.max(0, Math.min(1, cloudDarken));
+    this.uniforms.uLightningGlow.value = Math.max(0, Math.min(1.5, lightningGlow));
   }
 
   public updateLighting(

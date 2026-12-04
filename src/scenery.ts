@@ -21,14 +21,18 @@ const WIND_SHADER_CACHE_PREFIX = 'apex-scenery-wind-v1';
 function attachWindAndProximityFade(
   mat: THREE.MeshStandardMaterial,
   uTimeRef: { value: number },
+  uWindMultRef: { value: number },
+  uWindBiasRef: { value: number },
   swayAmp: number,
   fadeForeground: boolean
 ): void {
   mat.customProgramCacheKey = () =>
-    `${WIND_SHADER_CACHE_PREFIX}-${swayAmp.toFixed(2)}-${fadeForeground ? 'fg' : 'bg'}`;
+    `${WIND_SHADER_CACHE_PREFIX}-v2-${swayAmp.toFixed(2)}-${fadeForeground ? 'fg' : 'bg'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSceneryTime = uTimeRef;
     shader.uniforms.uSwayAmp = { value: swayAmp };
+    shader.uniforms.uWindMult = uWindMultRef;
+    shader.uniforms.uWindBias = uWindBiasRef;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -36,6 +40,8 @@ function attachWindAndProximityFade(
         `#include <common>
         uniform float uSceneryTime;
         uniform float uSwayAmp;
+        uniform float uWindMult;
+        uniform float uWindBias;
         varying float vInstWorldZ;`
       )
       .replace(
@@ -49,8 +55,8 @@ function attachWindAndProximityFade(
         if (uSwayAmp > 0.001) {
           float bendH = clamp(position.y, 0.0, 4.0);
           float phase = instWorldPos.x * 0.42 + instWorldPos.z * 0.55;
-          transformed.x += sin(uSceneryTime * 2.2 + phase) * bendH * uSwayAmp;
-          transformed.z += cos(uSceneryTime * 1.7 + phase * 1.3) * bendH * uSwayAmp * 0.45;
+          transformed.x += (sin(uSceneryTime * 2.2 + phase) * uWindMult + uWindBias) * bendH * uSwayAmp;
+          transformed.z += cos(uSceneryTime * 1.7 + phase * 1.3) * bendH * uSwayAmp * 0.45 * uWindMult;
         }`
       );
 
@@ -87,6 +93,8 @@ export class SceneryManager {
   private biomeId: BiomeId = 'alpine';
   private preset: GraphicsPreset = 'ultra';
   private readonly uTime = { value: 0 };
+  private readonly uWindMult = { value: 1.0 };
+  private readonly uWindBias = { value: 0.0 };
 
   private buckets: SceneryBucket[] = [];
   private lastCenterChunk = Number.NaN;
@@ -122,6 +130,12 @@ export class SceneryManager {
 
   public reset(): void {
     this.lastCenterChunk = Number.NaN;
+  }
+
+  public setWindStrength(windSpeedMs: number, windDirection: -1 | 0 | 1): void {
+    const gustRatio = Math.max(0, Math.min(1, windSpeedMs / 14));
+    this.uWindMult.value = 1.0 + gustRatio * 1.65;
+    this.uWindBias.value = windDirection * gustRatio * 1.45;
   }
 
   private clearBuckets(): void {
@@ -389,7 +403,7 @@ export class SceneryManager {
         emissive: d.emissive,
         emissiveIntensity: d.emissiveInt,
       });
-      attachWindAndProximityFade(mat, this.uTime, d.sway, d.fadeFg);
+      attachWindAndProximityFade(mat, this.uTime, this.uWindMult, this.uWindBias, d.sway, d.fadeFg);
       const mesh = new THREE.InstancedMesh(d.geo, mat, d.max);
       mesh.castShadow = d.kind === 'primary' || d.kind === 'rock';
       mesh.receiveShadow = true;

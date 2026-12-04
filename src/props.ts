@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BIOMES, BiomeId, BridgeLoadPoint, GameModeId } from './types';
+import { BIOMES, BiomeId, BridgeLoadPoint, GameModeId, HazardIntensity } from './types';
 import {
   CHUNK_WIDTH,
   createMulberry32,
@@ -9,6 +9,7 @@ import {
   terrainSlopeAt,
 } from './terrain';
 import { ParticleSystem } from './particles';
+import { isCollapsingBridgeChunk } from './hazards';
 
 export const PROP_CHUNK_WIDTH = CHUNK_WIDTH;
 
@@ -121,6 +122,7 @@ export class WorldPropsManager {
   private readonly chunks = new Map<number, PropChunk>();
   private biomeId: BiomeId;
   private gameMode: GameModeId = 'endless';
+  private hazardsIntensity: HazardIntensity = 'standard';
 
   private bridgeMat: THREE.MeshStandardMaterial;
   private towerMat: THREE.MeshStandardMaterial;
@@ -226,6 +228,12 @@ export class WorldPropsManager {
     if (this.gameMode === mode) return;
     this.gameMode = mode;
     this.rebuildFinishArch();
+  }
+
+  public setHazardsIntensity(intensity: HazardIntensity): void {
+    if (this.hazardsIntensity === intensity) return;
+    this.hazardsIntensity = intensity;
+    this.reset();
   }
 
   private rebuildFinishArch(): void {
@@ -429,7 +437,7 @@ export class WorldPropsManager {
     const bridge = getBridgeSpanForChunk(chunkIndex, seedUint);
     const destructibles: DestructibleProp[] = [];
 
-    if (bridge) {
+    if (bridge && !isCollapsingBridgeChunk(chunkIndex, seedUint, this.hazardsIntensity)) {
       group.add(this.buildBridgeMesh(bridge));
     }
 

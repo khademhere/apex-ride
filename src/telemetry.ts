@@ -18,9 +18,11 @@ export function classifyWheelSurface(
   grounded: boolean,
   worldX: number,
   biomeId: BiomeId,
-  weatherDynamic: boolean
+  weatherDynamic: boolean,
+  onBlackIce = false
 ): TelemetrySurfaceTag {
   if (!grounded) return 'AIR';
+  if (onBlackIce) return 'ICE';
   if (!weatherDynamic) return 'DRY';
   const chunkIdx = Math.floor(worldX / CHUNK_WIDTH);
   const spans = getWetPatchSpansForChunk(chunkIdx);
@@ -43,7 +45,8 @@ export function buildProTelemetryFrame(
   weatherDynamic: boolean,
   collectibles: readonly CollectibleItem[],
   lookAheadScratch?: LookAheadSample[],
-  aiPersonality?: AiPersonalityId
+  aiPersonality?: AiPersonalityId,
+  onBlackIce = false
 ): ExtendedProTelemetryFrame {
   const axles: ProAxleTelemetry[] = [];
   let maxSlip = 0;
@@ -55,7 +58,7 @@ export function buildProTelemetryFrame(
   for (let i = 0; i < physics.wheels.length; i++) {
     const w = physics.wheels[i];
     const normComp = Math.max(0, Math.min(1, w.compression / Math.max(0.05, w.spec.maxCompression)));
-    const surf = classifyWheelSurface(w.grounded, w.worldX, biomeId, weatherDynamic);
+    const surf = classifyWheelSurface(w.grounded, w.worldX, biomeId, weatherDynamic, onBlackIce);
     if (w.grounded) {
       anyGrounded = true;
       if (surf === 'ICE') anyIce = true;
@@ -519,11 +522,13 @@ export class ProTelemetryHud {
     const stateCol =
       frame.aiState === 'MANUAL'
         ? '#94a3b8'
-        : frame.aiState === 'TIP RECOVERY'
+        : frame.aiState === 'TIP RECOVERY' || frame.aiState === 'BOULDER EVADE'
           ? '#fb7185'
-          : frame.aiState.startsWith('RUN-UP')
+          : frame.aiState.startsWith('RUN-UP') || frame.aiState === 'BRIDGE SPRINT'
             ? '#fbbf24'
-            : '#34d399';
+            : frame.aiState === 'ICE FEATHER'
+              ? '#38bdf8'
+              : '#34d399';
     ctx.font = '800 8px Inter, system-ui, sans-serif';
     ctx.fillStyle = stateCol;
     ctx.textAlign = 'right';

@@ -14,9 +14,11 @@ import {
   BiomeId,
   CameraMode,
   ControlInput,
+  DynamicWeatherState,
   GameModeId,
   GamePhase,
   GraphicsPreset,
+  HazardConfig,
   LookAheadSample,
   MemorySnapshot,
   PackRaceConfig,
@@ -29,12 +31,13 @@ import {
   VEHICLES,
   VehicleId,
   VehicleLivery,
-  WeatherMode,
+  WeatherModeId,
 } from './types';
 import { ProceduralTextureLibrary } from './textures';
 import {
   TerrainManager,
   generateRandomSeedCode,
+  getActiveTerrainSeedUint,
   setActiveTerrainSeed,
   terrainHeightAt,
 } from './terrain';
@@ -46,6 +49,13 @@ import { ProceduralAudioEngine } from './audio';
 import { GameHud } from './hud';
 import { TireTrackSystem } from './tireTracks';
 import { WeatherSystem, getWetPatchSpansForChunk, isPointOnWetPatch } from './weather';
+import {
+  SkyLightningSystem,
+  computeDynamicWeatherState,
+  loadHazardConfig,
+  saveHazardConfig,
+} from './dynamicWeather';
+import { HazardCarQuery, HazardManager, HazardStepEvents } from './hazards';
 import { PhotoModeController } from './photoMode';
 import { GarageStore } from './garage';
 import { LiveryStore } from './liveries';
@@ -113,6 +123,8 @@ class ApexRidgeApp {
   private readonly worldProps: WorldPropsManager;
   private readonly tireTracks: TireTrackSystem;
   private readonly weather: WeatherSystem;
+  private readonly hazards: HazardManager;
+  private readonly skyLightning: SkyLightningSystem;
   private readonly physics: VehiclePhysics;
   private readonly autoplayAI: PredictiveAutoplay;
   private readonly vehicleRig: VehicleRig;
@@ -164,6 +176,42 @@ class ApexRidgeApp {
 
   private prefs: UserAppPrefs;
   private packConfig: PackRaceConfig;
+  private hazardConfig: HazardConfig;
+  private readonly weatherStateScratch: DynamicWeatherState = {
+    mode: 'dynamic-fronts',
+    stage: 'clear',
+    stormIntensity: 0,
+    cloudDensityMult: 1.0,
+    cloudDarken: 0,
+    puddleRoughness: 0.22,
+    puddleOpacity: 0.6,
+    globalGripMult: 1.0,
+    precipDensity: 0,
+    windSpeedMs: 0,
+    windDirection: 0,
+    lightningFlashDue: false,
+    lightningGlow: 0,
+    thunderDelaySec: 1.0,
+  };
+  private readonly hazardEventsScratch: HazardStepEvents = {
+    boulderHitPlayer: false,
+    boulderImpactStrength: 0,
+    boulderContactX: 0,
+    boulderContactY: 0,
+    boulderRumbleGain: 0,
+    bridgeSnapCount: 0,
+    geyserTelegraphStarted: false,
+    geyserEruptionStarted: false,
+    iceSlipActive: false,
+    rockslideWarningActive: false,
+    activeHazardTag: '',
+  };
+  private readonly hazardCarsScratch: HazardCarQuery[] = [];
+  private rockslideWarningActive = false;
+  private activeHazardTag = '';
+  private boulderRumbleCooldown = 0;
+  private iceSlipSfxCooldown = 0;
+  private lightningCooldown = 0;
   private autoplayEnabled = false;
   private autoRestartEnabled = true;
   private slowMoEnabled = true;
@@ -237,6 +285,7 @@ class ApexRidgeApp {
     this.liveryStore = new LiveryStore();
     this.prefs = loadUserPrefs();
     this.packConfig = loadPackConfig();
+    this.hazardConfig = loadHazardConfig();
     this.vehicleId = this.garage.getSelectedVehicle();
     this.seedCode = setActiveTerrainSeed(this.challenges.data.seedCode);
     this.gameMode = this.challenges.data.lastMode;
@@ -398,10 +447,19 @@ class ApexRidgeApp {
 
     this.worldProps = new WorldPropsManager(this.biomeId);
     this.worldProps.setGameMode(this.gameMode);
+    this.worldProps.setHazardsIntensity(this.hazardConfig.intensity);
     this.scene.add(this.worldProps.root);
 
     this.weather = new WeatherSystem(this.renderer, this.isSoftwareGl, this.biomeId);
+    this.weather.setWeatherMode(this.hazardConfig.weatherMode);
     this.scene.add(this.weather.root);
+
+    this.skyLightning = new SkyLightningSystem();
+    this.skyLightning.setPhotosensitivitySafe(this.hazardConfig.photosensitivitySafe);
+    this.scene.add(this.skyLightning.root);
+
+    this.hazards = new HazardManager(this.biomeId, this.hazardConfig);
+    this.scene.add(this.hazards.root);
 
     this.tireTracks = new TireTrackSystem(this.renderer, this.isSoftwareGl, this.biomeId);
     this.scene.add(this.tireTracks.root);
@@ -418,6 +476,14 @@ class ApexRidgeApp {
 
     this.rivals = new RivalManager(this.textures);
     this.scene.add(this.rivals.root);
+    for (let i = 0; i < 4; i++) {
+      this.hazardCarsScratch.push({
+        carIndex: i,
+        physics: this.physics,
+        laneZ: 0,
+        active: false,
+      });
+    }
 
     // Subtle studio spotlight used only during Garage 3D Turntable Showcase
     this.garageSpotlight = new THREE.SpotLight(0xfff4e0, 0, 26, Math.PI / 4.2, 0.72, 1.2);
@@ -515,6 +581,7 @@ class ApexRidgeApp {
       onToggleShowGpuMemory: () => this.toggleShowGpuMemory(),
       onStartBenchmark: () => this.startBenchmark(),
       onUpdatePackConfig: (patch) => this.updatePackConfig(patch),
+      onUpdateHazardConfig: (patch) => this.updateHazardConfig(patch),
       onUpdateAudioMixer: (patch) => this.updateAudioMixer(patch),
       onResetSave: () => this.resetGarageSave(),
       onPedalChange: (pedal, pressed) => {
@@ -569,6 +636,7 @@ class ApexRidgeApp {
     this.terrain.update(this.physics.x, 0);
     this.scenery.update(this.physics.x, 0);
     this.worldProps.update(this.physics.x, this.physics.y, 0, 0, 0, this.particles);
+    this.updateDynamicWeather(0, false);
     this.vehicleRig.sync(this.physics, 1, 0);
     this.updateCameraAndLights(0.016);
     if (!this.isSoftwareGl) {
@@ -987,6 +1055,43 @@ class ApexRidgeApp {
     }
   }
 
+  private updateDynamicWeather(dt: number, advanceLightning: boolean): void {
+    const ws = computeDynamicWeatherState(
+      this.simTime,
+      this.hazardConfig.weatherMode,
+      this.biomeId,
+      getActiveTerrainSeedUint(),
+      this.hazardConfig.intensity,
+      this.weatherStateScratch
+    );
+
+    if (advanceLightning) {
+      this.lightningCooldown = Math.max(0, this.lightningCooldown - dt);
+      if (ws.lightningFlashDue && this.lightningCooldown <= 0) {
+        this.lightningCooldown = 2.2;
+        this.skyLightning.triggerStrike(
+          this.camera.position.x,
+          this.camera.position.y,
+          getActiveTerrainSeedUint() + Math.floor(this.simTime * 10)
+        );
+        this.audio.playThunderRoll(ws.thunderDelaySec, 0.85);
+        if (!this.hazardConfig.photosensitivitySafe) {
+          this.postFx.triggerChromaticImpulse(0.0012);
+        }
+      }
+    }
+
+    const boltGlow = advanceLightning
+      ? this.skyLightning.update(dt, this.camera.position.x, this.camera.position.y)
+      : this.skyLightning.getCurrentGlow();
+    const combinedLightning = Math.max(ws.lightningGlow, boltGlow);
+
+    this.skyDome.setWeatherVisuals(ws.cloudDensityMult, ws.cloudDarken, combinedLightning);
+    this.scenery.setWindStrength(ws.windSpeedMs, ws.windDirection);
+    this.weather.applyDynamicFront(ws);
+    this.hazards.setWeatherModifiers(ws.windSpeedMs, ws.windDirection, ws.globalGripMult);
+  }
+
   private isPackDisabled(): boolean {
     return this.gameMode === 'eco-fuel' || this.benchmark.running;
   }
@@ -1005,6 +1110,8 @@ class ApexRidgeApp {
     this.worldProps.setBiome(biomeId);
     this.tireTracks.setBiome(biomeId);
     this.weather.setBiome(biomeId);
+    this.hazards.setBiome(biomeId);
+    this.skyLightning.reset();
     this.rivals.setBiome(biomeId);
     this.particles.setBiome(biomeId);
     this.postFx.setBiome(biomeId);
@@ -1017,6 +1124,7 @@ class ApexRidgeApp {
       this.syncAchievementsHud();
     }
     this.updateTimeOfDayLighting(0, false);
+    this.updateDynamicWeather(0, false);
   }
 
   private selectTimeOfDay(mode: TimeOfDayMode): void {
@@ -1183,6 +1291,24 @@ class ApexRidgeApp {
     this.pushHudSnapshot();
   }
 
+  private updateHazardConfig(patch: Partial<HazardConfig>): void {
+    const prevIntensity = this.hazardConfig.intensity;
+    this.hazardConfig = { ...this.hazardConfig, ...patch };
+    saveHazardConfig(this.hazardConfig);
+    this.weather.setWeatherMode(this.hazardConfig.weatherMode);
+    this.hazards.setConfig(this.hazardConfig);
+    this.skyLightning.setPhotosensitivitySafe(this.hazardConfig.photosensitivitySafe);
+    if (prevIntensity !== this.hazardConfig.intensity) {
+      this.worldProps.setHazardsIntensity(this.hazardConfig.intensity);
+      this.worldProps.reset();
+      this.worldProps.update(this.physics.x, this.physics.y, 0, 0, this.simTime, this.particles);
+      this.rockslideWarningActive = false;
+      this.activeHazardTag = '';
+    }
+    this.updateDynamicWeather(0, false);
+    this.pushHudSnapshot();
+  }
+
   private startBenchmark(): void {
     if (this.benchmark.running) return;
     if (this.photoMode.active) this.togglePhotoMode(false);
@@ -1198,6 +1324,7 @@ class ApexRidgeApp {
       weatherMode: this.weather.getWeatherMode(),
       timeOfDayMode: this.timeOfDayMode,
       packConfig: { ...this.packConfig },
+      hazardConfig: { ...this.hazardConfig },
       cameraMode: this.cameraMode,
       autoplay: this.autoplayEnabled,
     });
@@ -1205,7 +1332,14 @@ class ApexRidgeApp {
     this.seedCode = setActiveTerrainSeed(BENCHMARK_SEED);
     this.gameMode = 'endless';
     this.cameraMode = 'director';
-    this.weather.setWeatherMode('dynamic');
+    this.hazardConfig = {
+      intensity: 'off',
+      weatherMode: 'dynamic-fronts',
+      photosensitivitySafe: this.hazardConfig.photosensitivitySafe,
+    };
+    this.hazards.setSuspended(true);
+    this.worldProps.setHazardsIntensity('off');
+    this.weather.setWeatherMode('dynamic-fronts');
     this.timeOfDayMode = 'dynamic';
     this.timeOfDayElapsed = 0;
     this.autoplayEnabled = true;
@@ -1216,7 +1350,13 @@ class ApexRidgeApp {
     if (!snap) return;
     this.seedCode = setActiveTerrainSeed(snap.seedCode);
     this.gameMode = snap.gameMode;
-    this.weather.setWeatherMode(snap.weatherMode);
+    this.hazardConfig = { ...snap.hazardConfig };
+    saveHazardConfig(this.hazardConfig);
+    this.hazards.setSuspended(false);
+    this.hazards.setConfig(this.hazardConfig);
+    this.worldProps.setHazardsIntensity(this.hazardConfig.intensity);
+    this.skyLightning.setPhotosensitivitySafe(this.hazardConfig.photosensitivitySafe);
+    this.weather.setWeatherMode(this.hazardConfig.weatherMode);
     this.timeOfDayMode = snap.timeOfDayMode;
     this.cameraMode = snap.cameraMode;
     this.autoplayEnabled = snap.autoplay;
@@ -1316,6 +1456,13 @@ class ApexRidgeApp {
     this.scenery.update(0, this.simTime);
     this.worldProps.setGameMode(this.gameMode);
     this.worldProps.reset();
+    this.hazards.reset();
+    this.skyLightning.reset();
+    this.rockslideWarningActive = false;
+    this.activeHazardTag = '';
+    this.boulderRumbleCooldown = 0;
+    this.iceSlipSfxCooldown = 0;
+    this.lightningCooldown = 0;
     this.tireTracks.reset();
     this.weather.reset();
     this.lastComboText = '';
@@ -1326,6 +1473,7 @@ class ApexRidgeApp {
     this.rebuildPackForState();
     this.rivals.resetPositions(this.physics.x, this.packConfig, this.biomeId);
     this.audio.setSlipstreamLevel(0);
+    this.updateDynamicWeather(0, false);
     this.pushHudSnapshot();
   }
 
@@ -1362,11 +1510,16 @@ class ApexRidgeApp {
     this.ghost.startNewRun(this.biomeId, this.seedCode);
     this.terrain.resetCollectibles();
     this.worldProps.reset();
+    this.hazards.reset();
+    this.skyLightning.reset();
+    this.rockslideWarningActive = false;
+    this.activeHazardTag = '';
     this.tireTracks.reset();
     this.weather.reset();
     this.setPhase('title');
     this.rebuildPackForState();
     this.audio.setSlipstreamLevel(0);
+    this.updateDynamicWeather(0, false);
   }
 
   private togglePause(): void {
@@ -1471,9 +1624,10 @@ class ApexRidgeApp {
   }
 
   private toggleWeather(): void {
-    const next: WeatherMode = this.weather.getWeatherMode() === 'dynamic' ? 'clear' : 'dynamic';
-    this.weather.setWeatherMode(next);
-    this.pushHudSnapshot();
+    const order: WeatherModeId[] = ['clear', 'dynamic-fronts', 'storm-lock'];
+    const cur = this.hazardConfig.weatherMode;
+    const next = order[(order.indexOf(cur) + 1) % order.length] ?? 'dynamic-fronts';
+    this.updateHazardConfig({ weatherMode: next });
   }
 
   private toggleGhost(): void {
@@ -1554,6 +1708,8 @@ class ApexRidgeApp {
     }
     this.accumulator = 0;
     this.lastTimestamp = performance.now();
+    this.updateDynamicWeather(0, false);
+    this.hazards.syncVisuals(this.simTime);
     this.audio.setPaused(this.phase === 'paused' || this.phase === 'gameover' || this.garageOpen);
     this.pushHudSnapshot();
   }
@@ -1595,6 +1751,7 @@ class ApexRidgeApp {
 
     if (next) {
       if (this.phase !== 'playing' && !this.replay.active) return;
+      this.hazards.setFrozen(true);
       this.garageOpen = false;
       this.photoFocusIdx = 0;
       this.keysHeld.clear();
@@ -1642,6 +1799,7 @@ class ApexRidgeApp {
         this.lastTimestamp = performance.now();
         this.audio.setPaused(this.phase === 'paused' || this.phase === 'gameover');
       }
+      this.hazards.setFrozen(false);
     }
     this.pushHudSnapshot();
   }
@@ -1713,6 +1871,9 @@ class ApexRidgeApp {
     const isTitleDemo = this.phase === 'title';
     const useAI = isTitleDemo || this.autoplayEnabled;
 
+    this.boulderRumbleCooldown = Math.max(0, this.boulderRumbleCooldown - dt);
+    this.iceSlipSfxCooldown = Math.max(0, this.iceSlipSfxCooldown - dt);
+
     this.accumulator += dt;
     let activeInput: ControlInput = { throttle: 0, brake: 0, lean: 0 };
     const aiStyle: AiPersonalityId = isTitleDemo
@@ -1729,6 +1890,48 @@ class ApexRidgeApp {
           ? this.rivals.getBridgeLoadPoints(this.physics)
           : undefined;
 
+      const playerLaneZNow = this.vehicleRig.getLaneZ();
+      if (!isTitleDemo) {
+        this.rivals.fillHazardCarQueries(this.hazardCarsScratch, this.physics, playerLaneZNow);
+        this.hazards.stepFixed(
+          FIXED_DT,
+          this.simTime,
+          this.hazardCarsScratch,
+          this.particles,
+          this.hazardEventsScratch
+        );
+        const hEv = this.hazardEventsScratch;
+        this.rockslideWarningActive = hEv.rockslideWarningActive;
+        this.activeHazardTag = hEv.activeHazardTag;
+        if (hEv.boulderHitPlayer) {
+          this.audio.playImpact(0.45 + hEv.boulderImpactStrength * 0.5);
+          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
+          this.postFx.triggerChromaticImpulse(0.0028);
+        }
+        if (hEv.boulderRumbleGain > 0.12 && this.boulderRumbleCooldown <= 0) {
+          this.boulderRumbleCooldown = 0.45;
+          this.audio.playRockslideRumble(hEv.boulderRumbleGain);
+        }
+        if (hEv.bridgeSnapCount > 0) {
+          this.audio.playBridgeSnap();
+        }
+        if (hEv.geyserTelegraphStarted) {
+          this.audio.playGeyserHiss();
+        }
+        if (hEv.geyserEruptionStarted) {
+          this.audio.playGeyserRoar();
+        }
+        if (hEv.iceSlipActive && this.iceSlipSfxCooldown <= 0) {
+          this.iceSlipSfxCooldown = 0.28;
+          this.audio.playIceSlipTick();
+        }
+      } else {
+        this.rockslideWarningActive = false;
+        this.activeHazardTag = '';
+      }
+
+      const playerEnv = this.hazards.getEnvModifiersForCar(0, this.physics);
+
       if (useAI) {
         const slipInfo = this.rivals.slipstream;
         const packCtx: AutoplayPackContext | undefined =
@@ -1743,13 +1946,17 @@ class ApexRidgeApp {
                 gapToAheadMeters: slipInfo.distanceMeters ?? undefined,
               }
             : undefined;
+        const hazCtx = !isTitleDemo
+          ? this.hazards.getAIHazardTelemetryForCar(this.physics)
+          : undefined;
         const ai = this.autoplayAI.compute(
           this.physics,
           nearby,
           FIXED_DT,
           this.gameMode === 'eco-fuel',
           aiStyle,
-          packCtx
+          packCtx,
+          hazCtx
         );
         activeInput = ai.input;
         this.aiStateLabel = ai.stateLabel;
@@ -1759,7 +1966,7 @@ class ApexRidgeApp {
       }
 
       const prevRunCoins = this.physics.coins;
-      const events = this.physics.step(activeInput, nearby, FIXED_DT, bridgeLoads);
+      const events = this.physics.step(activeInput, nearby, FIXED_DT, bridgeLoads, playerEnv);
 
       if (!isTitleDemo) {
         this.rivalContactsScratch.length = 0;
@@ -1772,7 +1979,9 @@ class ApexRidgeApp {
           this.runElapsed,
           this.challenges.sprintFinished,
           bridgeLoads ?? [],
-          this.rivalContactsScratch
+          this.rivalContactsScratch,
+          this.hazards,
+          playerEnv
         );
         if (packEvents.playerTookLead || packEvents.playerOvertakeEvent) {
           this.audio.playPositionOvertake(packEvents.playerTookLead);
@@ -1925,7 +2134,7 @@ class ApexRidgeApp {
     let maxWet = 0;
     const playerLaneZ = this.vehicleRig.getLaneZ();
     const chunkIdx = Math.floor(this.physics.x / 48);
-    const wetDynamic = this.weather.getWeatherMode() === 'dynamic';
+    const wetDynamic = this.weather.getWeatherMode() !== 'clear';
     const wetSpans = wetDynamic
       ? [...getWetPatchSpansForChunk(chunkIdx), ...getWetPatchSpansForChunk(chunkIdx + 1)]
       : [];
@@ -1975,7 +2184,11 @@ class ApexRidgeApp {
       this.particles.spawnWetSplash(this.physics.x, this.physics.y - 0.3, playerLaneZ, this.physics.vx);
     }
     this.vehicleRig.setWearState(wearRes.wearLevel, wearRes.wetnessLevel, this.biomeId);
-    this.audio.updateAmbientSpeed(speed);
+    this.audio.updateAmbientSpeed(
+      speed,
+      this.weatherStateScratch.windSpeedMs,
+      this.weatherStateScratch.stormIntensity
+    );
 
     const nitroActive = this.physics.nitroActive;
     const exhaustInterval = nitroActive ? 0.028 : 0.055;
@@ -2023,6 +2236,7 @@ class ApexRidgeApp {
     this.vehicleRig.sync(this.physics, alpha, activeInput.brake);
 
     if (!isTitleDemo) {
+      this.hazards.syncVisuals(this.simTime);
       this.rivals.syncVisuals(
         dt,
         this.simTime,
@@ -2325,6 +2539,13 @@ class ApexRidgeApp {
       packConfig: { ...this.packConfig },
       packSummary,
       photoFocusLabel: this.photoMode.focusLabel,
+      hazardConfig: { ...this.hazardConfig },
+      stormStage: this.weatherStateScratch.stage,
+      stormIntensity: this.weatherStateScratch.stormIntensity,
+      windSpeedMs: this.weatherStateScratch.windSpeedMs,
+      windDirection: this.weatherStateScratch.windDirection,
+      rockslideWarningActive: this.rockslideWarningActive,
+      activeHazardTag: this.activeHazardTag,
     };
     this.hud.update(snap, this.garage.getSnapshot(), this.liveryStore.getLivery(this.vehicleId));
   }
@@ -2356,6 +2577,13 @@ class ApexRidgeApp {
     );
     this.terrain.update(f.chassisX, f.t);
     this.scenery.update(f.chassisX, f.t);
+    this.hazards.applyReplaySnapshot(f.hazards, f.t);
+    this.skyDome.setWeatherVisuals(
+      0.85 + f.hazards.stormIntensity * 0.7,
+      f.hazards.stormIntensity * 0.72,
+      this.hazardConfig.photosensitivitySafe ? Math.min(0.28, f.hazards.lightningGlow * 0.35) : f.hazards.lightningGlow
+    );
+    this.scenery.setWindStrength(f.hazards.windSpeedMs, f.hazards.windDirection);
     this.weather.update(this.physics, 0, f.t, this.camera.position.x, this.camera.position.y, true);
     this.particles.update(0, this.camera.position.x, this.camera.position.y);
 
@@ -2415,7 +2643,8 @@ class ApexRidgeApp {
       return;
     }
 
-    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    const maxDt = this.isSoftwareGl ? 0.085 : 0.05;
+    const dt = Math.min(Math.max(rawDt, 0.001), maxDt);
 
     if (rawDt > 0.0001) {
       const instFps = Math.min(240, 1 / rawDt);
@@ -2509,6 +2738,7 @@ class ApexRidgeApp {
         this.timeOfDayElapsed = this.benchmark.getSweepTimeSec();
       }
       this.updateTimeOfDayLighting(dt, !worldPaused && !this.benchmark.running);
+      this.updateDynamicWeather(dt, !worldPaused);
       this.stepSimulation(simDt, dt);
       if ((this.phase === 'playing' || this.phase === 'title') && !worldPaused) {
         this.tireTracks.update(this.physics, 0, this.vehicleRig.getLaneZ());
@@ -2658,6 +2888,12 @@ class ApexRidgeApp {
           slot.ghostWheelSpin = this.ghost.currentWheelSpin;
           slot.ghostBoost = this.ghost.currentBoost;
           this.rivals.writeReplayRivals(slot.rivals);
+          this.hazards.captureReplaySnapshot(slot.hazards);
+          slot.hazards.stormIntensity = this.weatherStateScratch.stormIntensity;
+          slot.hazards.lightningGlow = Math.max(
+            this.weatherStateScratch.lightningGlow,
+            this.skyLightning.getCurrentGlow()
+          );
         });
       }
 
@@ -2668,10 +2904,11 @@ class ApexRidgeApp {
             this.autoplayAI,
             this.aiStateLabel,
             this.biomeId,
-            this.weather.getWeatherMode() === 'dynamic',
+            this.weather.getWeatherMode() !== 'clear',
             this.terrain.getNearbyCollectibles(this.physics.x),
             this.lookAheadScratch,
-            this.prefs.aiPersonality
+            this.prefs.aiPersonality,
+            this.hazards.isPointOnBlackIce(this.physics.x)
           )
         : null;
       this.proTelemetry.update(proFrame, dt, this.resolutionScale, showPro);
@@ -2737,18 +2974,22 @@ class ApexRidgeApp {
     if (gl && typeof gl.fenceSync === 'function') {
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
+      let polls = 0;
+      const maxPolls = 8;
       const poll = () => {
-        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
+        const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+        if (state === gl.UNSIGNALED && polls < maxPolls) {
+          polls++;
           this.frameId = window.setTimeout(poll, 5);
         } else {
           if (sync) gl.deleteSync(sync);
-          this.frameId = window.setTimeout(cb, 12);
+          const cooldownMs = state === gl.UNSIGNALED ? 105 : 80;
+          this.frameId = window.setTimeout(cb, cooldownMs);
         }
       };
-      this.frameId = window.setTimeout(poll, 4);
+      this.frameId = window.setTimeout(poll, 5);
     } else {
-      this.frameId = window.setTimeout(cb, 12);
+      this.frameId = window.setTimeout(cb, 80);
     }
   }
 
@@ -2772,6 +3013,8 @@ class ApexRidgeApp {
     this.textures.dispose();
     this.ghost.dispose();
     this.tireTracks.dispose();
+    this.hazards.dispose();
+    this.skyLightning.dispose();
     this.weather.dispose();
     this.photoMode.dispose();
     this.raceHud.dispose();

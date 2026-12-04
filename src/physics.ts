@@ -13,10 +13,33 @@ import { DEFAULT_UPGRADE_MULTIPLIERS } from './garage';
 import { terrainHeightAt, terrainSlopeAt } from './terrain';
 import { PROP_CHUNK_WIDTH, evaluateBridgeDeckAt, getBridgeSpanForChunk } from './props';
 
+export interface PhysicsEnvModifiers {
+  windVx?: number;
+  globalGripMult?: number;
+  localGripMult?: number;
+  externalAccelY?: number;
+  externalPitchTorque?: number;
+  evaluateBridgeSurface?: (x: number) => {
+    onBridge: boolean;
+    deckY: number;
+    slope: number;
+    collapsed: boolean;
+  } | null;
+}
+
 function surfaceHeightAndSlope(
   x: number,
-  bridgeLoads?: readonly BridgeLoadPoint[]
+  bridgeLoads?: readonly BridgeLoadPoint[],
+  env?: PhysicsEnvModifiers
 ): { y: number; slope: number } {
+  const collapsing = env?.evaluateBridgeSurface?.(x);
+  if (collapsing && collapsing.onBridge) {
+    if (!collapsing.collapsed) {
+      return { y: collapsing.deckY, slope: collapsing.slope };
+    }
+    // Collapsed plank: wheels drop cleanly through to underlying terrain
+    return { y: terrainHeightAt(x), slope: terrainSlopeAt(x) };
+  }
   const cIdx = Math.floor(x / PROP_CHUNK_WIDTH);
   const span = getBridgeSpanForChunk(cIdx);
   if (span && x >= span.startX && x <= span.endX) {
@@ -261,7 +284,8 @@ export class VehiclePhysics {
     input: ControlInput,
     collectibles: CollectibleItem[],
     dt: number = FIXED_DT,
-    bridgeLoads?: readonly BridgeLoadPoint[]
+    bridgeLoads?: readonly BridgeLoadPoint[],
+    env?: PhysicsEnvModifiers
   ): PhysicsStepEvents {
     const events: PhysicsStepEvents = {
       collectedCoins: 0,
@@ -333,14 +357,24 @@ export class VehiclePhysics {
       );
     }
 
-    // Aerodynamic drag (-28% scaled by slipstreamCharge)
-    const speedSq = this.vx * this.vx + this.vy * this.vy;
-    const speed = Math.sqrt(speedSq);
-    if (speed > 0.01) {
+    // External vertical geyser lift + mild nose-up torque
+    if (env?.externalAccelY) {
+      fy += this.spec.mass * env.externalAccelY;
+    }
+    if (env?.externalPitchTorque) {
+      torque += env.externalPitchTorque;
+    }
+
+    // Aerodynamic drag relative to ambient headwind/tailwind (-28% scaled by slipstreamCharge)
+    const windVx = env?.windVx ?? 0;
+    const relVx = this.vx - windVx;
+    const relSpeedSq = relVx * relVx + this.vy * this.vy;
+    const relSpeed = Math.sqrt(relSpeedSq);
+    if (relSpeed > 0.01) {
       const dragReduction = this.slipstreamCharge > 0 ? 0.28 * this.slipstreamCharge : 0;
-      const drag = 0.014 * (1 - dragReduction) * speedSq;
-      fx -= (this.vx / speed) * drag;
-      fy -= (this.vy / speed) * drag;
+      const drag = 0.014 * (1 - dragReduction) * relSpeedSq;
+      fx -= (relVx / relSpeed) * drag;
+      fy -= (this.vy / relSpeed) * drag;
     }
 
     // Suspension local up axis in world
@@ -361,7 +395,7 @@ export class VehiclePhysics {
       const fullHubX = mountWX - upX * w.spec.restLength;
       const fullHubY = mountWY - upY * w.spec.restLength;
 
-      const surf = surfaceHeightAndSlope(fullHubX, bridgeLoads);
+      const surf = surfaceHeightAndSlope(fullHubX, bridgeLoads, env);
       const groundY = surf.y;
       const slope = surf.slope;
       const invNorm = 1 / Math.sqrt(slope * slope + 1);
@@ -459,7 +493,9 @@ export class VehiclePhysics {
 
         driveForce -= vLong * 0.14;
 
-        const maxTraction = clampedNormal * (this.spec.tireGrip * this.upgrades.gripMult) + 1.8;
+        const envGripMult = (env?.globalGripMult ?? 1.0) * (env?.localGripMult ?? 1.0);
+        const maxTraction =
+          clampedNormal * (this.spec.tireGrip * this.upgrades.gripMult * envGripMult) + 1.8;
         const appliedForce = Math.max(-maxTraction, Math.min(maxTraction, driveForce));
         const slip = Math.abs(driveForce - appliedForce) / (maxTraction + 1);
 
@@ -522,6 +558,9 @@ export class VehiclePhysics {
       const pitchControl =
         Math.abs(lean) > 0.05 ? lean : effThrottle * 0.85 - brake * 0.85;
       torque += pitchControl * this.spec.airPitchTorque;
+      if (Math.abs(windVx) > 0.5) {
+        torque -= windVx * 0.008;
+      }
       torque -= this.angularVel * 0.65;
     } else {
       if (!this.wasGrounded && this.airTime > 0.25) {

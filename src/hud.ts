@@ -9,6 +9,8 @@ import {
   GameModeId,
   GarageSaveData,
   GraphicsPreset,
+  HazardConfig,
+  HazardIntensity,
   HeadlightTintId,
   MedalTier,
   PackPacingMode,
@@ -24,6 +26,7 @@ import {
   VEHICLES,
   VehicleId,
   VehicleLivery,
+  WeatherModeId,
 } from './types';
 import {
   MAX_UPGRADE_LEVEL,
@@ -76,6 +79,7 @@ export interface HudCallbacks {
   onToggleShowGpuMemory: () => void;
   onStartBenchmark: () => void;
   onUpdatePackConfig: (patch: Partial<PackRaceConfig>) => void;
+  onUpdateHazardConfig: (patch: Partial<HazardConfig>) => void;
   onUpdateAudioMixer: (patch: Partial<AudioMixerConfig>) => void;
   onResetSave: () => void;
   onPedalChange: (pedal: 'gas' | 'brake' | 'nitro', pressed: boolean) => void;
@@ -186,6 +190,14 @@ export class GameHud {
   private packPacingBtns = new Map<PackPacingMode, HTMLButtonElement>();
   private packTagsBtn!: HTMLButtonElement;
   private packEcoNoticeEl!: HTMLElement;
+
+  // Prompt 12 dynamic refs
+  private windBadgeEl!: HTMLElement;
+  private rockslideWarnEl!: HTMLElement;
+  private hazardIntensityBtns = new Map<HazardIntensity, HTMLButtonElement>();
+  private hazardWeatherBtns = new Map<WeatherModeId, HTMLButtonElement>();
+  private hazardSafeToggleBtn!: HTMLButtonElement;
+  private lastHazardConfigKey = '';
 
   // Garage modal dynamic refs
   private garageCoinsEl!: HTMLElement;
@@ -330,6 +342,8 @@ export class GameHud {
             <div class="flex flex-wrap items-center gap-2">
               <div data-el="ghost-delta" class="hidden self-start hud-glass rounded-lg px-2.5 py-1 text-[11px] font-extrabold tracking-wider uppercase tabular-nums"></div>
               <div data-el="eco-hud" class="hidden self-start hud-glass rounded-lg px-2.5 py-1 text-[11px] font-extrabold tracking-wider uppercase text-emerald-300 border-emerald-400/40 tabular-nums"></div>
+              <div data-el="wind-badge" class="hidden self-start hud-glass rounded-lg px-2.5 py-1 text-[10px] sm:text-[11px] font-extrabold tracking-wider uppercase text-cyan-200 border-cyan-400/40 tabular-nums"></div>
+              <div data-el="rockslide-warning" class="hidden self-start hud-glass rounded-lg px-2.5 py-1 text-[10px] sm:text-[11px] font-black tracking-widest uppercase text-amber-200 bg-amber-500/20 border-amber-400/65 animate-pulse">ROCKSLIDE AHEAD</div>
               <div data-el="combo" class="hidden self-start hud-glass rounded-lg px-3 py-1.5 text-xs font-extrabold tracking-widest uppercase text-amber-300 border-amber-400/40"></div>
             </div>
 
@@ -365,7 +379,7 @@ export class GameHud {
           </div>
 
           <!-- TOP-CENTER SEQUENTIAL ACHIEVEMENT / MODE TOAST -->
-          <div data-el="toast-banner" class="hidden fixed top-28 sm:top-[116px] left-1/2 -translate-x-1/2 z-30 max-w-[90vw] sm:max-w-md hud-glass-strong rounded-xl px-4 py-2.5 items-center gap-3 border-amber-400/50 shadow-[0_12px_32px_rgba(0,0,0,0.55)] pointer-events-none">
+          <div data-el="toast-banner" class="hidden fixed top-48 sm:top-[118px] left-1/2 -translate-x-1/2 z-30 max-w-[90vw] sm:max-w-md hud-glass-strong rounded-xl px-4 py-2.5 items-center gap-3 border-amber-400/50 shadow-[0_12px_32px_rgba(0,0,0,0.55)] pointer-events-none">
             <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
             <div>
               <div data-el="toast-title" class="text-xs font-black tracking-wider uppercase text-amber-300">Achievement Unlocked</div>
@@ -573,6 +587,32 @@ export class GameHud {
                 <div class="flex items-center justify-between">
                   <span class="text-xs font-semibold text-slate-200">Floating Rival Tags</span>
                   <button data-pack-tags="toggle" type="button" class="cursor-pointer px-3 py-1 rounded-md text-[11px] font-extrabold tracking-wider uppercase bg-cyan-500 text-slate-950 border border-white/15">ON</button>
+                </div>
+              </div>
+
+              <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
+                <div class="text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase">Dynamic Hazards &amp; Storms</div>
+                <div>
+                  <div class="text-[10px] font-semibold text-slate-300 mb-1">Hazards</div>
+                  <div class="grid grid-cols-3 gap-1">
+                    <button data-hazard-intensity="off" type="button" class="cursor-pointer px-1.5 py-1 rounded border border-white/10 bg-white/5 text-[10px] font-bold uppercase text-slate-200">Off</button>
+                    <button data-hazard-intensity="standard" type="button" class="cursor-pointer px-1.5 py-1 rounded border border-white/10 bg-white/5 text-[10px] font-bold uppercase text-slate-200">Standard</button>
+                    <button data-hazard-intensity="extreme" type="button" class="cursor-pointer px-1.5 py-1 rounded border border-white/10 bg-white/5 text-[10px] font-bold uppercase text-slate-200">Extreme</button>
+                  </div>
+                </div>
+                <div>
+                  <div class="text-[10px] font-semibold text-slate-300 mb-1">Weather</div>
+                  <div class="grid grid-cols-3 gap-1">
+                    <button data-hazard-weather="clear" type="button" class="cursor-pointer px-1.5 py-1 rounded border border-white/10 bg-white/5 text-[10px] font-bold uppercase text-slate-200">Clear</button>
+                    <button data-hazard-weather="dynamic-fronts" type="button" class="cursor-pointer px-1.5 py-1 rounded border border-white/10 bg-white/5 text-[10px] font-bold uppercase text-slate-200">Fronts</button>
+                    <button data-hazard-weather="storm-lock" type="button" class="cursor-pointer px-1.5 py-1 rounded border border-white/10 bg-white/5 text-[10px] font-bold uppercase text-slate-200">Storm</button>
+                  </div>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold text-slate-200">Photosensitivity Safe</span>
+                  <button data-action="hazard-safe-toggle" type="button" class="cursor-pointer px-3 py-1 rounded-md text-[11px] font-extrabold tracking-wider uppercase bg-slate-800 text-slate-300 border border-white/15">
+                    OFF
+                  </button>
                 </div>
               </div>
 
@@ -1056,6 +1096,9 @@ export class GameHud {
     this.goPackSummaryEl = overlay.querySelector('[data-el="go-pack-summary"]')!;
     this.packTagsBtn = overlay.querySelector('[data-pack-tags="toggle"]')!;
     this.packEcoNoticeEl = overlay.querySelector('[data-pack="eco-notice"]')!;
+    this.windBadgeEl = overlay.querySelector('[data-el="wind-badge"]')!;
+    this.rockslideWarnEl = overlay.querySelector('[data-el="rockslide-warning"]')!;
+    this.hazardSafeToggleBtn = overlay.querySelector('[data-action="hazard-safe-toggle"]')!;
 
     // Garage refs
     this.garageCoinsEl = this.garageModal.querySelector('[data-garage="coins"]')!;
@@ -1615,6 +1658,28 @@ export class GameHud {
       this.cb.onUpdatePackConfig({ showRivalTags: !this.packTagsBtn.dataset.active?.includes('true') });
     });
 
+    (['off', 'standard', 'extreme'] as HazardIntensity[]).forEach((hi) => {
+      const btn = overlay.querySelector(`[data-hazard-intensity="${hi}"]`) as HTMLButtonElement;
+      this.hazardIntensityBtns.set(hi, btn);
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.cb.onUpdateHazardConfig({ intensity: hi });
+      });
+    });
+    (['clear', 'dynamic-fronts', 'storm-lock'] as WeatherModeId[]).forEach((wm) => {
+      const btn = overlay.querySelector(`[data-hazard-weather="${wm}"]`) as HTMLButtonElement;
+      this.hazardWeatherBtns.set(wm, btn);
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.cb.onUpdateHazardConfig({ weatherMode: wm });
+      });
+    });
+    this.hazardSafeToggleBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      const active = this.hazardSafeToggleBtn.dataset.active === 'true';
+      this.cb.onUpdateHazardConfig({ photosensitivitySafe: !active });
+    });
+
     const bindModalAction = (sel: string, fn: () => void) => {
       overlay.querySelector(sel)!.addEventListener('click', (e) => {
         (e.currentTarget as HTMLButtonElement).blur();
@@ -2123,12 +2188,15 @@ export class GameHud {
     if (!t.autoplay) {
       this.aiBadgeEl.className =
         'px-2 py-0.5 rounded bg-slate-800 text-[10px] font-bold tracking-widest text-slate-300';
-    } else if (t.aiState === 'TIP RECOVERY') {
+    } else if (t.aiState === 'TIP RECOVERY' || t.aiState === 'BOULDER EVADE') {
       this.aiBadgeEl.className =
         'px-2 py-0.5 rounded bg-rose-500 text-[10px] font-extrabold tracking-widest text-white';
-    } else if (t.aiState.startsWith('RUN-UP BACKUP')) {
+    } else if (t.aiState.startsWith('RUN-UP BACKUP') || t.aiState === 'BRIDGE SPRINT') {
       this.aiBadgeEl.className =
         'px-2 py-0.5 rounded bg-amber-400 text-[10px] font-extrabold tracking-widest text-slate-950';
+    } else if (t.aiState === 'ICE FEATHER') {
+      this.aiBadgeEl.className =
+        'px-2 py-0.5 rounded bg-sky-300 text-[10px] font-extrabold tracking-widest text-slate-950';
     } else if (t.aiState === 'MOMENTUM CHARGE' || t.aiState === 'FULL SEND') {
       this.aiBadgeEl.className =
         'px-2 py-0.5 rounded bg-emerald-400 text-[10px] font-extrabold tracking-widest text-slate-950';
@@ -2136,6 +2204,23 @@ export class GameHud {
       this.aiBadgeEl.className =
         'px-2 py-0.5 rounded bg-cyan-400 text-[10px] font-extrabold tracking-widest text-slate-950';
     }
+
+    // Wind Gust Chevron & Rockslide Ahead Pill
+    if (t.phase === 'playing' && t.windSpeedMs >= 2.0 && t.windDirection !== 0) {
+      const kSpeed = Math.round(t.windSpeedMs);
+      this.windBadgeEl.textContent =
+        t.windDirection < 0 ? `← HEADWIND ${kSpeed} m/s` : `TAILWIND ${kSpeed} m/s →`;
+      this.windBadgeEl.classList.remove('hidden');
+      this.windBadgeEl.classList.toggle('text-amber-200', t.windDirection < 0);
+      this.windBadgeEl.classList.toggle('border-amber-400/50', t.windDirection < 0);
+      this.windBadgeEl.classList.toggle('text-cyan-200', t.windDirection > 0);
+      this.windBadgeEl.classList.toggle('border-cyan-400/40', t.windDirection > 0);
+    } else {
+      this.windBadgeEl.classList.add('hidden');
+    }
+
+    const showRockslide = t.phase === 'playing' && t.rockslideWarningActive;
+    this.rockslideWarnEl.classList.toggle('hidden', !showRockslide);
 
     // Camera Mode label & Director / Slow-Mo indicator
     const camLabels: Record<CameraMode, string> = {
@@ -2157,12 +2242,27 @@ export class GameHud {
       this.directorTagEl.classList.add('hidden');
     }
 
-    // Weather Mode toggle label
-    const isDynamicWeather = t.weatherMode === 'dynamic';
-    this.weatherBtn.textContent = isDynamicWeather ? 'Weather: Dynamic' : 'Weather: Clear';
-    this.weatherBtn.classList.toggle('text-cyan-200', isDynamicWeather);
-    this.weatherBtn.classList.toggle('text-slate-300', !isDynamicWeather);
-    this.weatherBtn.classList.toggle('border-cyan-400/45', isDynamicWeather);
+    // Weather Mode 3-way toggle label
+    const wm = t.hazardConfig.weatherMode;
+    const isStormActive = wm !== 'clear';
+    if (wm === 'clear') {
+      this.weatherBtn.textContent = 'Weather: Clear';
+    } else if (wm === 'storm-lock') {
+      this.weatherBtn.textContent = 'Weather: Storm Lock';
+    } else {
+      const stageShort =
+        t.stormStage === 'overcast'
+          ? ' · Overcast'
+          : t.stormStage === 'peak-storm'
+            ? ' · Storm'
+            : t.stormStage === 'sunbreak'
+              ? ' · Sunbreak'
+              : '';
+      this.weatherBtn.textContent = `Weather: Fronts${stageShort}`;
+    }
+    this.weatherBtn.classList.toggle('text-cyan-200', isStormActive);
+    this.weatherBtn.classList.toggle('text-slate-300', !isStormActive);
+    this.weatherBtn.classList.toggle('border-cyan-400/45', isStormActive);
 
     this.garageBtn.classList.toggle('hud-option-active', t.garageOpen);
     this.telemetryBtn.classList.toggle('border-cyan-400/60', t.proTelemetryOpen);
@@ -2253,6 +2353,24 @@ export class GameHud {
       this.packTagsBtn.classList.toggle('text-slate-950', t.packConfig.showRivalTags);
       this.packTagsBtn.classList.toggle('bg-slate-800', !t.packConfig.showRivalTags);
       this.packTagsBtn.classList.toggle('text-slate-300', !t.packConfig.showRivalTags);
+    }
+
+    // Hazards & Storms drawer sync
+    const hazardKey = `${t.hazardConfig.intensity}|${t.hazardConfig.weatherMode}|${t.hazardConfig.photosensitivitySafe}`;
+    if (this.lastHazardConfigKey !== hazardKey) {
+      this.lastHazardConfigKey = hazardKey;
+      for (const [hi, btn] of this.hazardIntensityBtns.entries()) {
+        btn.classList.toggle('hud-option-active', hi === t.hazardConfig.intensity);
+      }
+      for (const [wmId, btn] of this.hazardWeatherBtns.entries()) {
+        btn.classList.toggle('hud-option-active', wmId === t.hazardConfig.weatherMode);
+      }
+      this.hazardSafeToggleBtn.dataset.active = String(t.hazardConfig.photosensitivitySafe);
+      this.hazardSafeToggleBtn.textContent = t.hazardConfig.photosensitivitySafe ? 'ON' : 'OFF';
+      this.hazardSafeToggleBtn.classList.toggle('bg-cyan-500', t.hazardConfig.photosensitivitySafe);
+      this.hazardSafeToggleBtn.classList.toggle('text-slate-950', t.hazardConfig.photosensitivitySafe);
+      this.hazardSafeToggleBtn.classList.toggle('bg-slate-800', !t.hazardConfig.photosensitivitySafe);
+      this.hazardSafeToggleBtn.classList.toggle('text-slate-300', !t.hazardConfig.photosensitivitySafe);
     }
 
     // CAS & Audio Mixer sync

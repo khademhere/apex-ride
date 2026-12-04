@@ -20,8 +20,9 @@ import {
   VEHICLES,
   VehicleId,
 } from './types';
-import { VehiclePhysics, solveSoftContactPair } from './physics';
+import { PhysicsEnvModifiers, VehiclePhysics, solveSoftContactPair } from './physics';
 import { PredictiveAutoplay } from './autoplay';
+import type { HazardCarQuery, HazardManager } from './hazards';
 import { VehicleRig } from './vehicleMesh';
 import { ProceduralTextureLibrary } from './textures';
 import { terrainHeightAt } from './terrain';
@@ -441,7 +442,9 @@ export class RivalManager {
     sprintElapsedSec: number,
     sprintFinished: boolean,
     bridgeLoads: readonly BridgeLoadPoint[],
-    outContacts: RivalContactEvent[]
+    outContacts: RivalContactEvent[],
+    hazardManager?: HazardManager,
+    globalEnv?: PhysicsEnvModifiers
   ): { playerOvertakeEvent: boolean; playerTookLead: boolean } {
     let playerOvertakeEvent = false;
     let playerTookLead = false;
@@ -486,12 +489,15 @@ export class RivalManager {
         r.respawning = false;
       }
 
+      const hazCtx = hazardManager?.getAIHazardTelemetryForCar(r.physics);
       const aiOut = r.ai.compute(
         r.physics,
         collectibles,
         dt,
         false,
-        r.identity.personality
+        r.identity.personality,
+        undefined,
+        hazCtx
       );
 
       // Gentle close-pack pacing that fades cleanly past 850m in Sprint so true skill settles finishes
@@ -519,7 +525,10 @@ export class RivalManager {
       r.brake = adjustedInput.brake;
       r.aiState = aiOut.stateLabel;
 
-      r.physics.step(adjustedInput, collectibles, dt, bridgeLoads);
+      const rivalEnv = hazardManager
+        ? hazardManager.getEnvModifiersForCar(r.slot + 1, r.physics)
+        : globalEnv;
+      r.physics.step(adjustedInput, collectibles, dt, bridgeLoads, rivalEnv);
 
       // Rival Sprint finish timestamp
       if (gameMode === 'time-attack' && !r.finishedSprint && r.physics.x >= 1000) {
@@ -915,6 +924,35 @@ export class RivalManager {
     return list;
   }
 
+  public fillHazardCarQueries(
+    out: HazardCarQuery[],
+    playerPhysics: VehiclePhysics,
+    playerLaneZ: number
+  ): void {
+    if (out.length === 0) return;
+    out[0].carIndex = 0;
+    out[0].physics = playerPhysics;
+    out[0].laneZ = playerLaneZ;
+    out[0].active = !playerPhysics.wrecked;
+
+    for (let i = 0; i < 3; i++) {
+      const slot = out[i + 1];
+      if (!slot) continue;
+      const r = this.rivals[i];
+      if (r) {
+        slot.carIndex = i + 1;
+        slot.physics = r.physics;
+        slot.laneZ = r.rig.getLaneZ();
+        slot.active = !r.physics.wrecked && !r.respawning;
+      } else {
+        slot.carIndex = i + 1;
+        slot.physics = playerPhysics;
+        slot.laneZ = 0;
+        slot.active = false;
+      }
+    }
+  }
+
   public getPackTelemetrySummary(
     playerPhysics: VehiclePhysics,
     playerAiState: AIStateLabel,
@@ -949,15 +987,21 @@ export class RivalManager {
               : playerPhysics.nitroActive
                 ? 'BOOST'
                 : 'DRIVE'
-            : playerAiState === 'SLIPSTREAM PASS'
-              ? 'SLIP PASS'
-              : playerAiState.startsWith('RUN-UP')
-                ? 'RUNUP'
-                : playerAiState === 'AIR ALIGN' || playerAiState === 'STUNT FLIP'
-                  ? 'AIR'
-                  : playerPhysics.nitroActive
-                    ? 'BOOST'
-                    : 'AI',
+            : playerAiState === 'BRIDGE SPRINT'
+              ? 'SPRINT'
+              : playerAiState === 'BOULDER EVADE'
+                ? 'EVADE'
+                : playerAiState === 'ICE FEATHER'
+                  ? 'ICE'
+                  : playerAiState === 'SLIPSTREAM PASS'
+                    ? 'SLIP PASS'
+                    : playerAiState.startsWith('RUN-UP')
+                      ? 'RUNUP'
+                      : playerAiState === 'AIR ALIGN' || playerAiState === 'STUNT FLIP'
+                        ? 'AIR'
+                        : playerPhysics.nitroActive
+                          ? 'BOOST'
+                          : 'AI',
         finished: sprintFinished,
         finishTimeSec: sprintFinished ? (this.sprintFinishedPlayerTime ?? sprintElapsedSec) : null,
       },
@@ -967,15 +1011,21 @@ export class RivalManager {
       const rSpdKmh = Math.hypot(r.physics.vx, r.physics.vy) * 3.6;
       const microTag = r.respawning
         ? 'RESPAWN'
-        : r.aiState === 'SLIPSTREAM PASS'
-          ? 'SLIP PASS'
-          : r.aiState.startsWith('RUN-UP')
-            ? 'RUNUP'
-            : r.physics.groundedCount === 0
-              ? 'AIR'
-              : r.physics.nitroActive
-                ? 'BOOST'
-                : 'PACE';
+        : r.aiState === 'BRIDGE SPRINT'
+          ? 'SPRINT'
+          : r.aiState === 'BOULDER EVADE'
+            ? 'EVADE'
+            : r.aiState === 'ICE FEATHER'
+              ? 'ICE'
+              : r.aiState === 'SLIPSTREAM PASS'
+                ? 'SLIP PASS'
+                : r.aiState.startsWith('RUN-UP')
+                  ? 'RUNUP'
+                  : r.physics.groundedCount === 0
+                    ? 'AIR'
+                    : r.physics.nitroActive
+                      ? 'BOOST'
+                      : 'PACE';
 
       rawEntries.push({
         isPlayer: false,
