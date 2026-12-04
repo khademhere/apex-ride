@@ -86,6 +86,7 @@ import {
   resolveDrivingKeyAction,
   saveUserPrefs,
 } from './diagnostics';
+import { runAutoplayAuditSuite } from './autoplayAudit';
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -1934,16 +1935,21 @@ class ApexRidgeApp {
 
       if (useAI) {
         const slipInfo = this.rivals.slipstream;
+        const closeTraffic = this.rivals.getPlayerTrafficContext(
+          this.physics,
+          this.packConfig.collisionMode === 'same-lane-contact'
+        );
         const packCtx: AutoplayPackContext | undefined =
           this.rivals.getActiveCount() > 0
             ? {
                 inSlipstream: slipInfo.active,
                 slipstreamCharge: slipInfo.charge,
                 rivalAheadClose:
-                  slipInfo.active &&
-                  slipInfo.distanceMeters !== null &&
-                  slipInfo.distanceMeters < 11,
-                gapToAheadMeters: slipInfo.distanceMeters ?? undefined,
+                  closeTraffic.rivalAheadClose ||
+                  (slipInfo.active &&
+                    slipInfo.distanceMeters !== null &&
+                    slipInfo.distanceMeters < 11),
+                gapToAheadMeters: slipInfo.distanceMeters ?? closeTraffic.gapToAheadMeters,
               }
             : undefined;
         const hazCtx = !isTitleDemo
@@ -3030,3 +3036,8 @@ const appRoot = document.getElementById('app');
 if (appRoot) {
   new ApexRidgeApp(appRoot);
 }
+(
+  window as unknown as {
+    __APEX_AUTOPLAY_AUDIT__?: typeof runAutoplayAuditSuite;
+  }
+).__APEX_AUTOPLAY_AUDIT__ = runAutoplayAuditSuite;

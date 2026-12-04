@@ -26,9 +26,30 @@ import {
   evaluateBridgeDeckAt,
   getBridgeSpanForChunk,
 } from './props';
-import { ParticleSystem } from './particles';
 import { PhysicsEnvModifiers, VehiclePhysics } from './physics';
 import { disposeHierarchy } from './diagnostics';
+
+export interface HazardParticleSink {
+  spawnDust(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    intensity: number,
+    isPlayer?: boolean
+  ): void;
+  spawnFlameOrSpark(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    isSpark: boolean,
+    nitroBoost?: boolean,
+    isPlayer?: boolean
+  ): void;
+}
 
 export interface RockslideZoneDef {
   zoneId: number;
@@ -940,7 +961,7 @@ export class HazardManager {
     dt: number,
     simTime: number,
     cars: readonly HazardCarQuery[],
-    particles: ParticleSystem,
+    particles: HazardParticleSink,
     onOut: HazardStepEvents
   ): void {
     onOut.boulderHitPlayer = false;

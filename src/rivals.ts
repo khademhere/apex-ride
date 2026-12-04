@@ -25,7 +25,7 @@ import { PredictiveAutoplay } from './autoplay';
 import type { HazardCarQuery, HazardManager } from './hazards';
 import { VehicleRig } from './vehicleMesh';
 import { ProceduralTextureLibrary } from './textures';
-import { terrainHeightAt } from './terrain';
+import { terrainHeightAt, terrainSlopeAt } from './terrain';
 import { ParticleSystem } from './particles';
 import { TireTrackSystem } from './tireTracks';
 import { PROP_CHUNK_WIDTH, WorldPropsManager, getBridgeSpanForChunk } from './props';
@@ -182,6 +182,40 @@ export function evaluateSlipstreamCandidate(
     : { active: false, targetSlot: null, targetName: null, distanceMeters: null };
 }
 
+export interface SameLaneTrafficContext {
+  rivalAheadClose: boolean;
+  gapToAheadMeters?: number;
+}
+
+export function computeSameLaneTrafficContext(
+  egoX: number,
+  egoY: number,
+  sameLane: boolean,
+  others: ReadonlyArray<{
+    x: number;
+    y: number;
+    wrecked: boolean;
+    invulnTimer: number;
+  }>
+): SameLaneTrafficContext {
+  if (!sameLane) {
+    return { rivalAheadClose: false };
+  }
+  let minDx = Infinity;
+  for (let i = 0; i < others.length; i++) {
+    const o = others[i];
+    if (o.wrecked || o.invulnTimer > 0) continue;
+    const dx = o.x - egoX;
+    if (dx > 0.1 && dx <= 6.5 && Math.abs(o.y - egoY) <= 2.4 && dx < minDx) {
+      minDx = dx;
+    }
+  }
+  if (Number.isFinite(minDx)) {
+    return { rivalAheadClose: true, gapToAheadMeters: minDx };
+  }
+  return { rivalAheadClose: false };
+}
+
 interface RivalInstance {
   slot: number;
   identity: RivalIdentity;
@@ -275,6 +309,26 @@ export class RivalManager {
     return PARALLEL_LANE_Z_PLAYER;
   }
 
+  public getPlayerTrafficContext(
+    playerPhysics: VehiclePhysics,
+    sameLane: boolean
+  ): SameLaneTrafficContext {
+    if (!sameLane || this.rivals.length === 0) {
+      return { rivalAheadClose: false };
+    }
+    return computeSameLaneTrafficContext(
+      playerPhysics.x,
+      playerPhysics.y,
+      true,
+      this.rivals.map((r) => ({
+        x: r.physics.x,
+        y: r.physics.y,
+        wrecked: r.physics.wrecked,
+        invulnTimer: r.invulnTimer,
+      }))
+    );
+  }
+
   public rebuildPack(
     playerVehicle: VehicleId,
     cfg: PackRaceConfig,
@@ -312,11 +366,13 @@ export class RivalManager {
       const laneZ = placement.laneZ;
 
       const phys = new VehiclePhysics(vehicleId, DEFAULT_UPGRADE_MULTIPLIERS);
-      // Stagger starting grid across X & Z so no two rigs ever intersect on frame 0
+      // Stagger starting grid across X & Z and match local road slope so cars settle smoothly
       phys.x = placement.x;
-      phys.y = terrainHeightAt(phys.x) + 1.05;
+      phys.y = terrainHeightAt(phys.x) + 0.92;
+      phys.angle = Math.max(-0.55, Math.min(0.55, Math.atan(terrainSlopeAt(phys.x))));
       phys.prevX = phys.x;
       phys.prevY = phys.y;
+      phys.prevAngle = phys.angle;
 
       const rig = new VehicleRig(this.textures.vehicle, vehicleId, { disableSpotLight: false });
       rig.setLaneZ(laneZ);
@@ -385,9 +441,11 @@ export class RivalManager {
       r.physics.reset(r.identity.vehicleId);
       const placement = computePackGridPlacement(playerX, r.slot, sameLane);
       r.physics.x = placement.x;
-      r.physics.y = terrainHeightAt(r.physics.x) + 1.05;
+      r.physics.y = terrainHeightAt(r.physics.x) + 0.92;
+      r.physics.angle = Math.max(-0.55, Math.min(0.55, Math.atan(terrainSlopeAt(r.physics.x))));
       r.physics.prevX = r.physics.x;
       r.physics.prevY = r.physics.y;
+      r.physics.prevAngle = r.physics.angle;
       r.ai.reset();
       r.identity.laneZ = placement.laneZ;
       r.rig.setLaneZ(r.identity.laneZ);
@@ -490,13 +548,31 @@ export class RivalManager {
       }
 
       const hazCtx = hazardManager?.getAIHazardTelemetryForCar(r.physics);
+      const rivalPackCtx = sameLane
+        ? computeSameLaneTrafficContext(r.physics.x, r.physics.y, true, [
+            {
+              x: playerPhysics.x,
+              y: playerPhysics.y,
+              wrecked: playerPhysics.wrecked,
+              invulnTimer: 0,
+            },
+            ...this.rivals
+              .filter((other) => other.slot !== r.slot)
+              .map((other) => ({
+                x: other.physics.x,
+                y: other.physics.y,
+                wrecked: other.physics.wrecked,
+                invulnTimer: other.invulnTimer,
+              })),
+          ])
+        : undefined;
       const aiOut = r.ai.compute(
         r.physics,
         collectibles,
         dt,
         false,
         r.identity.personality,
-        undefined,
+        rivalPackCtx,
         hazCtx
       );
 
@@ -590,10 +666,12 @@ export class RivalManager {
         const laneZ = sameLane ? 0 : PARALLEL_LANE_Z_RIVALS[r.slot] ?? 0;
         r.physics.reset(r.identity.vehicleId);
         r.physics.x = spawnX;
-        r.physics.y = terrainHeightAt(spawnX) + 1.05;
+        r.physics.y = terrainHeightAt(spawnX) + 0.92;
+        r.physics.angle = Math.max(-0.55, Math.min(0.55, Math.atan(terrainSlopeAt(spawnX))));
         r.physics.vx = Math.max(8, playerPhysics.vx * 0.85);
         r.physics.prevX = r.physics.x;
         r.physics.prevY = r.physics.y;
+        r.physics.prevAngle = r.physics.angle;
         r.ai.reset();
         r.identity.laneZ = laneZ;
         r.rig.setLaneZ(laneZ);

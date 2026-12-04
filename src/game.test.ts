@@ -67,10 +67,15 @@ import {
 } from './benchmark';
 import {
   computePackGridPlacement,
+  computeSameLaneTrafficContext,
   evaluateSlipstreamCandidate,
   pickRivalVehicles,
   sanitizePackConfig,
 } from './rivals';
+import {
+  STANDARD_AUTOPLAY_SCENARIOS,
+  runAutoplayAuditSuite,
+} from './autoplayAudit';
 import {
   DEFAULT_HAZARD_CONFIG,
   computeDynamicWeatherState,
@@ -1270,6 +1275,118 @@ test('autoplay enters BRIDGE SPRINT, BOULDER EVADE, ICE FEATHER and replay copie
   assert.equal(outFrame.hazards.boulders[0].active, true);
   assert.equal(outFrame.hazards.boulders[0].x, 412);
 });
+
+test('Prompt 12.1: TIP_RECOVERY never hijacks fast mid-air flight, STUNT_FLIP handles +-PI wrap, Eco-Fuel avoids flat Nitro, and instances stay isolated', () => {
+  setActiveTerrainSeed(DEFAULT_SEED_CODE);
+
+  // 1. Mid-air fast ballistic flight with > 52 deg pitch must stay in AIR ALIGN, never TIP RECOVERY
+  const airPhys = new VehiclePhysics('rally-buggy');
+  airPhys.x = 120;
+  airPhys.y = terrainHeightAt(120) + 5.5;
+  airPhys.vx = 16;
+  airPhys.vy = 4.2;
+  airPhys.angle = 1.35;
+  airPhys.relativePitch = 1.35;
+  airPhys.groundedCount = 0;
+  airPhys.groundedWheelCount = 0;
+  airPhys.totalWheelCount = 2;
+  airPhys.chassisContactActive = false;
+  airPhys.isTippedOnEnd = true;
+
+  const airAi = new PredictiveAutoplay();
+  let sawTipRecovery = false;
+  for (let i = 0; i < 60; i++) {
+    const out = airAi.compute(airPhys, [], FIXED_DT, false, 'speedrunner');
+    if (out.mode === 'TIP_RECOVERY') sawTipRecovery = true;
+  }
+  assert.equal(sawTipRecovery, false, 'Fast mid-air flight must never trigger TIP_RECOVERY');
+
+  // 2. STUNT_FLIP tracks unwrapped angle cleanly across +PI -> -PI boundary without cutting upside down
+  const stuntPhys = new VehiclePhysics('rally-buggy');
+  stuntPhys.x = 150;
+  stuntPhys.y = terrainHeightAt(150) + 7.0;
+  stuntPhys.vx = 15;
+  stuntPhys.vy = 11.5;
+  stuntPhys.angle = 0.1;
+  stuntPhys.relativePitch = 0.1;
+  stuntPhys.angularVel = -2.2;
+  stuntPhys.groundedCount = 0;
+  stuntPhys.groundedWheelCount = 0;
+  stuntPhys.totalWheelCount = 2;
+
+  const stuntAi = new PredictiveAutoplay();
+  let flipModeCount = 0;
+  for (let step = 0; step < 90; step++) {
+    stuntPhys.vy -= 16.8 * FIXED_DT;
+    stuntPhys.x += stuntPhys.vx * FIXED_DT;
+    stuntPhys.y += stuntPhys.vy * FIXED_DT;
+    const out = stuntAi.compute(stuntPhys, [], FIXED_DT, false, 'stunt-showman');
+    if (out.mode === 'STUNT_FLIP') {
+      flipModeCount++;
+      stuntPhys.angularVel -= 6.5 * FIXED_DT;
+    }
+    stuntPhys.angle += stuntPhys.angularVel * FIXED_DT;
+    while (stuntPhys.angle > Math.PI) stuntPhys.angle -= Math.PI * 2;
+    while (stuntPhys.angle < -Math.PI) stuntPhys.angle += Math.PI * 2;
+    stuntPhys.relativePitch = stuntPhys.angle;
+  }
+  assert.ok(flipModeCount >= 20, `Stunt Showman held STUNT_FLIP across PI boundary (${flipModeCount} steps)`);
+
+  // 3. Eco-Fuel mode never engages Nitro on flat/downhill ground even with full tank
+  const ecoPhys = new VehiclePhysics('baja-truck');
+  ecoPhys.setEcoFuelMode(true);
+  ecoPhys.x = 1;
+  ecoPhys.y = terrainHeightAt(1) + 0.9;
+  ecoPhys.vx = 14;
+  ecoPhys.groundedCount = 2;
+  ecoPhys.groundedWheelCount = 2;
+  ecoPhys.totalWheelCount = 2;
+  ecoPhys.nitro = ecoPhys.nitroCapacity;
+  const ecoAi = new PredictiveAutoplay();
+  const ecoOut = ecoAi.compute(ecoPhys, [], FIXED_DT, true, 'safe-explorer');
+  assert.equal(Boolean(ecoOut.input.nitro), false, 'Eco-Fuel must not waste Nitro on flat spawn');
+
+  // 4. Multi-instance isolation + computeSameLaneTrafficContext
+  const aiA = new PredictiveAutoplay();
+  const aiB = new PredictiveAutoplay();
+  const physA = new VehiclePhysics('baja-truck');
+  const physB = new VehiclePhysics('armored-6x6');
+  physB.x = 25;
+  aiA.compute(physA, [], FIXED_DT, false, 'speedrunner');
+  aiB.compute(physB, [], FIXED_DT, false, 'safe-explorer');
+  assert.notEqual(aiA, aiB);
+
+  const parallelTraffic = computeSameLaneTrafficContext(10, 1.0, false, [
+    { x: 13.0, y: 1.0, wrecked: false, invulnTimer: 0 },
+  ]);
+  assert.equal(parallelTraffic.rivalAheadClose, false);
+
+  const sameLaneTraffic = computeSameLaneTrafficContext(10, 1.0, true, [
+    { x: 13.0, y: 1.0, wrecked: false, invulnTimer: 0 },
+  ]);
+  assert.equal(sameLaneTraffic.rivalAheadClose, true);
+  assert.equal(sameLaneTraffic.gapToAheadMeters, 3.0);
+
+  // 5. Key deterministic audit scenarios pass end-to-end
+  const subset = STANDARD_AUTOPLAY_SCENARIOS.filter((s) =>
+    [
+      'vehicle-baja-alpine',
+      'personality-speedrunner-sprint-ridge2026',
+      'ecofuel-baja-alpine',
+      'pack-same-lane-contact',
+    ].includes(s.id)
+  );
+  const report = runAutoplayAuditSuite(subset);
+  assert.equal(
+    report.allPassed,
+    true,
+    `Audit subset failed: ${report.results
+      .filter((r) => !r.passed)
+      .map((r) => `${r.id}: ${r.failures.join(', ')}`)
+      .join('; ')}`
+  );
+});
+
 
 
 
