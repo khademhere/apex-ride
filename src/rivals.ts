@@ -502,7 +502,8 @@ export class RivalManager {
     bridgeLoads: readonly BridgeLoadPoint[],
     outContacts: RivalContactEvent[],
     hazardManager?: HazardManager,
-    globalEnv?: PhysicsEnvModifiers
+    globalEnv?: PhysicsEnvModifiers,
+    goalDistanceM = 1000
   ): { playerOvertakeEvent: boolean; playerTookLead: boolean } {
     let playerOvertakeEvent = false;
     let playerTookLead = false;
@@ -581,7 +582,7 @@ export class RivalManager {
       if (closePack && !r.physics.wrecked) {
         const sprintFade =
           gameMode === 'time-attack'
-            ? Math.max(0, Math.min(1, (1000 - Math.max(playerPhysics.x, r.physics.x)) / 150))
+            ? Math.max(0, Math.min(1, (goalDistanceM - Math.max(playerPhysics.x, r.physics.x)) / 150))
             : 1.0;
         const gap = r.physics.x - playerPhysics.x; // + = rival ahead, - = rival behind
         if (sprintFade > 0.05) {
@@ -607,7 +608,7 @@ export class RivalManager {
       r.physics.step(adjustedInput, collectibles, dt, bridgeLoads, rivalEnv);
 
       // Rival Sprint finish timestamp
-      if (gameMode === 'time-attack' && !r.finishedSprint && r.physics.x >= 1000) {
+      if (gameMode === 'time-attack' && !r.finishedSprint && r.physics.x >= goalDistanceM) {
         r.finishedSprint = true;
         r.sprintFinishSec = sprintElapsedSec;
       }

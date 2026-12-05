@@ -548,6 +548,10 @@ export interface TelemetrySnapshot {
   windDirection: -1 | 0 | 1;
   rockslideWarningActive: boolean;
   activeHazardTag: string;
+  // Prompt 13 additions
+  trackEditorOpen?: boolean;
+  activeCustomTrackName?: string | null;
+  activeCustomTrackGoalX?: number | null;
 }
 
 export type WearKind = 'mud' | 'ash' | 'canyon-dust' | 'frost';
@@ -1196,3 +1200,95 @@ export const VEHICLES: Record<VehicleId, VehicleSpec> = {
     ],
   },
 };
+
+export const BIOME_ORDER: readonly BiomeId[] = [
+  'alpine',
+  'volcanic',
+  'aurora',
+  'cyber-canyon',
+  'monsoon',
+];
+
+export const VEHICLE_ORDER: readonly VehicleId[] = [
+  'baja-truck',
+  'rally-buggy',
+  'armored-6x6',
+  'cyber-rover',
+  'sand-rail',
+];
+
+export const AI_PERSONALITIES: Record<
+  AiPersonalityId,
+  { id: AiPersonalityId; label: string; shortLabel: string }
+> = {
+  'safe-explorer': {
+    id: 'safe-explorer',
+    label: 'Safe Explorer',
+    shortLabel: 'SAFE',
+  },
+  'stunt-showman': {
+    id: 'stunt-showman',
+    label: 'Stunt Showman',
+    shortLabel: 'STUNT',
+  },
+  speedrunner: {
+    id: 'speedrunner',
+    label: 'Speedrunner',
+    shortLabel: 'SPEED',
+  },
+};
+
+// Prompt 13 — Interactive 2D Spline Track Studio contracts
+export interface TrackSplineNode {
+  id: string;
+  x: number;
+  y: number;
+}
+
+export type CustomObjectKind =
+  | 'suspension-bridge'
+  | 'collapsing-bridge'
+  | 'launch-ramp'
+  | 'fuel-canister'
+  | 'coin-arc'
+  | 'prop-cluster'
+  | 'hazard-boulder'
+  | 'hazard-geyser'
+  | 'hazard-black-ice'
+  | 'finish-arch';
+
+export interface CustomTrackObject {
+  id: string;
+  kind: CustomObjectKind;
+  x: number;
+  spanM?: number;       // 20–36m for bridges
+  angleDeg?: number;    // 10–26° for launch-ramp
+  lengthM?: number;     // 6–14m for launch-ramp
+  coinCount?: number;   // 5–10 for coin-arc
+  arcHeightM?: number;  // 0.8–4.0m for coin-arc
+  zoneWidthM?: number;  // 20–40m for hazard-black-ice
+}
+
+export interface CustomTrackBlueprint {
+  version: 1;
+  id: string;
+  name: string;
+  biomeId: BiomeId;
+  weatherMode: WeatherModeId;
+  timeOfDay: TimeOfDayMode;
+  goalX: number;
+  nodes: TrackSplineNode[];
+  objects: CustomTrackObject[];
+  updatedAt: number;
+  builtIn?: boolean;
+}
+
+export interface CompiledCustomTrack {
+  blueprint: CustomTrackBlueprint;
+  stepM: 0.5;
+  maxX: number;
+  heightLut: Float32Array;
+  slopeLut: Float32Array;
+  ravineCarves: Array<{ startX: number; endX: number; depthM: number }>;
+}
+

@@ -82,6 +82,8 @@ export interface HudCallbacks {
   onUpdateHazardConfig: (patch: Partial<HazardConfig>) => void;
   onUpdateAudioMixer: (patch: Partial<AudioMixerConfig>) => void;
   onResetSave: () => void;
+  onOpenTrackEditor?: () => void;
+  onExitCustomTrack?: () => void;
   onPedalChange: (pedal: 'gas' | 'brake' | 'nitro', pressed: boolean) => void;
 }
 
@@ -103,6 +105,8 @@ export class GameHud {
   private bestEl!: HTMLElement;
   private coinsEl!: HTMLElement;
   private ghostDeltaEl!: HTMLElement;
+  private customTrackBannerEl!: HTMLElement;
+  private customTrackNameEl!: HTMLElement;
   private comboEl!: HTMLElement;
   private autoplayBtn!: HTMLButtonElement;
   private aiBadgeEl!: HTMLElement;
@@ -281,6 +285,9 @@ export class GameHud {
                 <button data-action="start-autoplay" type="button" class="cursor-pointer hud-glass px-4 py-3 rounded-lg hover:bg-slate-800/90 active:scale-[0.98] text-slate-100 font-bold tracking-wider text-xs uppercase transition">
                   Watch Autoplay
                 </button>
+                <button data-action="open-track-studio-title" type="button" class="cursor-pointer hud-glass px-3.5 py-3 rounded-lg hover:bg-slate-800/90 active:scale-[0.98] text-pink-200 border-pink-300/35 font-bold tracking-wider text-xs uppercase transition" title="Open 2D Spline Track Studio [B]">
+                  Track Studio
+                </button>
                 <button data-action="title-controls" type="button" aria-label="Controls Guide" class="cursor-pointer hud-glass px-3 py-3 rounded-lg hover:bg-slate-800/90 text-slate-200 font-bold text-xs uppercase transition" title="Controls Cheat Sheet [?]">
                   ?
                 </button>
@@ -307,7 +314,7 @@ export class GameHud {
 
           <div class="flex justify-center">
             <p class="text-[10px] sm:text-xs font-medium tracking-wider uppercase text-slate-200/90 text-stroke text-center">
-              D / W / &rarr; Gas &nbsp;&middot;&nbsp; A / S / &larr; Brake &nbsp;&middot;&nbsp; Q Lean Up &nbsp;&middot;&nbsp; Shift / Space Nitro &nbsp;&middot;&nbsp; E / Tab Autoplay &nbsp;&middot;&nbsp; ? Controls
+              D / W / &rarr; Gas &nbsp;&middot;&nbsp; A / S / &larr; Brake &nbsp;&middot;&nbsp; Q Lean Up &nbsp;&middot;&nbsp; Shift / Space Nitro &nbsp;&middot;&nbsp; E / Tab Autoplay &nbsp;&middot;&nbsp; B Track Studio &nbsp;&middot;&nbsp; ? Controls
             </p>
           </div>
         </div>
@@ -340,6 +347,12 @@ export class GameHud {
               </div>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <div data-el="custom-track-banner" class="hidden self-start hud-glass rounded-lg px-2.5 py-1 items-center gap-2 text-[10px] sm:text-[11px] font-bold tracking-wider uppercase border-pink-300/45 text-pink-100 whitespace-nowrap">
+                <span class="w-2 h-2 rounded-xs rotate-45 bg-pink-200 shrink-0"></span>
+                <span data-el="custom-track-name" class="truncate max-w-[220px]">Custom Track</span>
+                <button data-action="edit-custom-track" type="button" class="cursor-pointer whitespace-nowrap shrink-0 px-1.5 py-0.5 rounded bg-pink-300/20 hover:bg-pink-300/35 text-pink-100 text-[9px] font-black uppercase">Edit [B]</button>
+                <button data-action="exit-custom-track" type="button" class="cursor-pointer whitespace-nowrap shrink-0 px-1.5 py-0.5 rounded bg-white/10 hover:bg-rose-500/35 text-slate-200 text-[9px] font-black uppercase">Exit</button>
+              </div>
               <div data-el="ghost-delta" class="hidden self-start hud-glass rounded-lg px-2.5 py-1 text-[11px] font-extrabold tracking-wider uppercase tabular-nums"></div>
               <div data-el="eco-hud" class="hidden self-start hud-glass rounded-lg px-2.5 py-1 text-[11px] font-extrabold tracking-wider uppercase text-emerald-300 border-emerald-400/40 tabular-nums"></div>
               <div data-el="wind-badge" class="hidden self-start hud-glass rounded-lg px-2.5 py-1 text-[10px] sm:text-[11px] font-extrabold tracking-wider uppercase text-cyan-200 border-cyan-400/40 tabular-nums"></div>
@@ -515,6 +528,10 @@ export class GameHud {
               <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
                 <div class="text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase">Game Mode</div>
                 <div data-group="modes" class="grid grid-cols-3 gap-1"></div>
+                <button data-action="open-track-studio-drawer" type="button" class="cursor-pointer w-full mt-1 px-3 py-2 rounded-lg border border-pink-300/45 bg-pink-500/18 hover:bg-pink-500/28 text-pink-100 text-[11px] font-extrabold tracking-wider uppercase flex items-center justify-between transition">
+                  <span>Open Track Studio</span>
+                  <span class="text-[10px] font-black opacity-80">[B]</span>
+                </button>
               </div>
 
               <div class="pt-2 border-t border-white/10 flex flex-col gap-1.5">
@@ -1000,6 +1017,7 @@ export class GameHud {
             <div class="rounded-2xl bg-white/5 border border-white/10 p-3.5 flex flex-col gap-2">
               <div class="text-[10px] font-black tracking-widest uppercase text-emerald-300">Garage, Pack &amp; Tools</div>
               <div class="flex justify-between gap-2"><span class="text-slate-300">Garage &amp; Paint Studio</span><span class="font-bold text-white">G</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">2D Spline Track Studio</span><span class="font-bold text-pink-200">B</span></div>
               <div class="flex justify-between gap-2"><span class="text-slate-300">Telemetry &amp; Pack Tower</span><span class="font-bold text-white">T</span></div>
               <div class="flex justify-between gap-2"><span class="text-slate-300">Instant Restart</span><span class="font-bold text-white">R</span></div>
               <div class="flex justify-between gap-2"><span class="text-slate-300">Mute Audio</span><span class="font-bold text-white">M</span></div>
@@ -1024,6 +1042,8 @@ export class GameHud {
     this.bestEl = overlay.querySelector('[data-el="best"]')!;
     this.coinsEl = overlay.querySelector('[data-el="coins"]')!;
     this.ghostDeltaEl = overlay.querySelector('[data-el="ghost-delta"]')!;
+    this.customTrackBannerEl = overlay.querySelector('[data-el="custom-track-banner"]')!;
+    this.customTrackNameEl = overlay.querySelector('[data-el="custom-track-name"]')!;
     this.comboEl = overlay.querySelector('[data-el="combo"]')!;
     this.autoplayBtn = overlay.querySelector('[data-action="autoplay"]')!;
     this.aiBadgeEl = overlay.querySelector('[data-el="ai-badge"]')!;
@@ -1560,6 +1580,21 @@ export class GameHud {
       modeGroup.appendChild(btn);
       this.modeBtns.set(opt.id, btn);
     }
+
+    const bindStudioOpen = (selector: string) => {
+      overlay.querySelector(selector)?.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.toggleDrawer(false);
+        this.cb.onOpenTrackEditor?.();
+      });
+    };
+    bindStudioOpen('[data-action="open-track-studio-title"]');
+    bindStudioOpen('[data-action="open-track-studio-drawer"]');
+    bindStudioOpen('[data-action="edit-custom-track"]');
+    overlay.querySelector('[data-action="exit-custom-track"]')?.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onExitCustomTrack?.();
+    });
 
     overlay.querySelector('[data-seed="apply"]')!.addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
@@ -2457,6 +2492,17 @@ export class GameHud {
       for (const [sc, btn] of this.scaleBtns.entries()) {
         btn.classList.toggle('hud-option-active', sc === t.resolutionScale);
       }
+    }
+
+    // Active custom track banner
+    if (t.activeCustomTrackName) {
+      const goalTxt = t.activeCustomTrackGoalX ? ` · ${Math.round(t.activeCustomTrackGoalX)}m` : '';
+      this.customTrackNameEl.textContent = `${t.activeCustomTrackName}${goalTxt}`;
+      this.customTrackBannerEl.classList.remove('hidden');
+      this.customTrackBannerEl.classList.add('flex');
+    } else {
+      this.customTrackBannerEl.classList.add('hidden');
+      this.customTrackBannerEl.classList.remove('flex');
     }
   }
 }

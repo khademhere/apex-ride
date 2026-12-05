@@ -7,6 +7,7 @@ import {
   getActiveTerrainSeedCode,
   normalizeSeedCode,
   roadSurfaceY,
+  setActiveCustomTrack,
   setActiveTerrainSeed,
   terrainHeightAt,
   terrainSlopeAt,
@@ -45,7 +46,11 @@ import {
   LiveryStore,
   sanitizeLiveryData,
 } from './liveries';
-import { evaluateBridgeDeckAt, getBridgeSpanForChunk } from './props';
+import {
+  evaluateBridgeDeckAt,
+  evaluateCustomRampAt,
+  getBridgeSpanForChunk,
+} from './props';
 import { VehicleId } from './types';
 import { createDefaultPostFxConfig, stepChromaticImpulse } from './postfx';
 import { WearSimulator } from './vehicleWear';
@@ -75,6 +80,7 @@ import {
 import {
   STANDARD_AUTOPLAY_SCENARIOS,
   runAutoplayAuditSuite,
+  runCustomTrackAutoplayTest,
 } from './autoplayAudit';
 import {
   DEFAULT_HAZARD_CONFIG,
@@ -91,6 +97,25 @@ import {
   shouldChunkHaveRockslide,
   shouldDelayBridgeCollapseForTrailingCar,
 } from './hazards';
+import {
+  BUILT_IN_SHOWCASE_TRACKS,
+  COMPILE_STEP_M,
+  CustomTrackStore,
+  MAX_SAVED_CUSTOM_TRACKS,
+  MIN_NODE_SPACING_X,
+  START_PAD_LOCK_X,
+  clampBlueprintNodes,
+  classifySlopeDeg,
+  cloneTrackBlueprint,
+  compileCustomTrack,
+  computeClampedTangents,
+  createBlankTrackBlueprint,
+  decodeTrackBlueprint,
+  encodeTrackBlueprint,
+  evaluateClampedCatmullRom,
+  sampleCompiledTrackHeight,
+  validateCustomTrack,
+} from './trackSerializer';
 
 test('terrain height curve starts flat at spawn and maintains driveable slopes', () => {
   assert.equal(terrainHeightAt(0), 0);
@@ -1390,3 +1415,263 @@ test('Prompt 12.1: TIP_RECOVERY never hijacks fast mid-air flight, STUNT_FLIP ha
 
 
 
+
+test('Prompt 13: spline node clamping, monotone Catmull-Rom, and bridge ravine carve compilation', () => {
+  const clamped = clampBlueprintNodes([
+    { id: 'n0', x: 5, y: 12 },
+    { id: 'n1', x: 6.5, y: -9 },
+    { id: 'n2', x: 14, y: 8 },
+    { id: 'n3', x: 18, y: 0 },
+    { id: 'n4', x: 20, y: 4 },
+    { id: 'n5', x: 60, y: 10 },
+    { id: 'n6', x: 110, y: 10 },
+  ]);
+  assert.equal(clamped[0].x, 0);
+  assert.equal(clamped[0].y, 0);
+  for (const n of clamped) {
+    if (n.x <= START_PAD_LOCK_X) {
+      assert.equal(n.y, 0, `Start pad node at x=${n.x} must stay flat at y=0`);
+    }
+  }
+  for (let i = 1; i < clamped.length; i++) {
+    assert.ok(
+      clamped[i].x - clamped[i - 1].x >= MIN_NODE_SPACING_X - 1e-6,
+      `Monotonic spacing violated between ${clamped[i - 1].x} and ${clamped[i].x}`
+    );
+  }
+
+  // Monotone Fritsch-Carlson clamping must not overshoot a flat-to-step-to-flat transition
+  const stepNodes = [
+    { id: 's0', x: 0, y: 0 },
+    { id: 's1', x: 20, y: 0 },
+    { id: 's2', x: 40, y: 0 },
+    { id: 's3', x: 70, y: 12 },
+    { id: 's4', x: 100, y: 12 },
+    { id: 's5', x: 130, y: 12 },
+  ];
+  const tangents = computeClampedTangents(stepNodes);
+  for (let x = 0; x <= 130; x += 0.5) {
+    const { y } = evaluateClampedCatmullRom(stepNodes, tangents, x);
+    assert.ok(y >= -1e-6 && y <= 12 + 1e-6, `Overshoot detected at x=${x}: y=${y}`);
+  }
+
+  // Compiled LUT (0.5m step) with suspension bridge leaves endpoints flush and carves midpoint
+  const bp = createBlankTrackBlueprint('Bridge Test');
+  bp.objects.push({
+    id: 'br-1',
+    kind: 'suspension-bridge',
+    x: 120,
+    spanM: 36,
+  });
+  const uncarvedBp = cloneTrackBlueprint(bp);
+  uncarvedBp.objects = uncarvedBp.objects.filter((o) => o.kind !== 'suspension-bridge');
+  const uncarved = compileCustomTrack(uncarvedBp);
+  const compiled = compileCustomTrack(bp);
+  assert.equal(compiled.stepM, COMPILE_STEP_M);
+
+  const startBase = sampleCompiledTrackHeight(uncarved, 120);
+  const endBase = sampleCompiledTrackHeight(uncarved, 156);
+  const midBase = sampleCompiledTrackHeight(uncarved, 138);
+  assert.ok(
+    Math.abs(sampleCompiledTrackHeight(compiled, 120) - startBase) < 0.05,
+    'Bridge start anchor must stay flush'
+  );
+  assert.ok(
+    Math.abs(sampleCompiledTrackHeight(compiled, 156) - endBase) < 0.05,
+    'Bridge end anchor must stay flush'
+  );
+  assert.ok(
+    midBase - sampleCompiledTrackHeight(compiled, 138) >= 4.0,
+    'Bridge midpoint must carve ravine depth cleanly'
+  );
+});
+
+test('Prompt 13: validator detects slope tiers, fuel gaps (>240m warn / >340m error), and overlapping bridges', () => {
+  assert.equal(classifySlopeDeg(12), 'easy');
+  assert.equal(classifySlopeDeg(24), 'steep');
+  assert.equal(classifySlopeDeg(37.9), 'steep');
+  assert.equal(classifySlopeDeg(38.1), 'extreme');
+
+  const bp = createBlankTrackBlueprint('Validation Test');
+  bp.goalX = 760;
+  bp.nodes = [
+    { id: 'v0', x: 0, y: 0 },
+    { id: 'v1', x: 16, y: 0 },
+    { id: 'v2', x: 100, y: 0 },
+    { id: 'v3', x: 112, y: 16 }, // >45 deg extreme spike
+    { id: 'v4', x: 140, y: 16 },
+    { id: 'v5', x: 400, y: 16 },
+    { id: 'v6', x: 760, y: 16 },
+  ];
+  bp.objects = [
+    { id: 'f1', kind: 'fuel-canister', x: 260 }, // 260m gap from 0 -> warn (>240m)
+    // gap 260 -> 760 is 500m -> error (>340m)
+    { id: 'b1', kind: 'suspension-bridge', x: 300, spanM: 32 },
+    { id: 'b2', kind: 'collapsing-bridge', x: 320, spanM: 28 },
+    { id: 'fin', kind: 'finish-arch', x: 760 },
+  ];
+  const report = validateCustomTrack(bp);
+  assert.equal(report.ok, false);
+  assert.ok(report.extremePct > 0 && report.extremeSegments.length >= 1);
+  assert.ok(report.overlappingBridges.length >= 1, 'Must flag overlapping bridges');
+  assert.ok(report.fuelGaps.some((g) => g.severity === 'warn'), 'Must warn on 260m fuel gap');
+  assert.ok(report.fuelGaps.some((g) => g.severity === 'error'), 'Must error on 500m fuel gap');
+  assert.equal(report.hasFinishArch, true);
+});
+
+test('Prompt 13: compact APEX1 blueprint codec round-trips and rejects corrupted checksum/prefix', () => {
+  for (const showcase of BUILT_IN_SHOWCASE_TRACKS) {
+    const code = encodeTrackBlueprint(showcase);
+    assert.ok(code.startsWith('APEX1-'), `Expected APEX1- prefix for ${showcase.name}`);
+    const decoded = decodeTrackBlueprint(code);
+    assert.equal(decoded.ok, true, `Decode failed for ${showcase.name}: ${decoded.ok ? '' : decoded.error}`);
+    if (!decoded.ok) continue;
+    assert.equal(decoded.blueprint.name, showcase.name);
+    assert.equal(decoded.blueprint.biomeId, showcase.biomeId);
+    assert.equal(decoded.blueprint.weatherMode, showcase.weatherMode);
+    assert.equal(decoded.blueprint.timeOfDay, showcase.timeOfDay);
+    assert.equal(Math.round(decoded.blueprint.goalX), Math.round(showcase.goalX));
+    assert.equal(decoded.blueprint.nodes.length, showcase.nodes.length);
+    assert.equal(decoded.blueprint.objects.length, showcase.objects.length);
+    for (let i = 0; i < showcase.nodes.length; i++) {
+      assert.ok(Math.abs(decoded.blueprint.nodes[i].x - showcase.nodes[i].x) <= 0.15);
+      assert.ok(Math.abs(decoded.blueprint.nodes[i].y - showcase.nodes[i].y) <= 0.15);
+    }
+  }
+
+  const sampleCode = encodeTrackBlueprint(BUILT_IN_SHOWCASE_TRACKS[0]);
+  const badPrefix = decodeTrackBlueprint('BAD9-' + sampleCode.slice(6));
+  assert.equal(badPrefix.ok, false);
+  const lastChar = sampleCode[sampleCode.length - 1];
+  const flipped = sampleCode.slice(0, -1) + (lastChar === 'A' ? 'B' : 'A');
+  const badChecksum = decodeTrackBlueprint(flipped);
+  assert.equal(badChecksum.ok, false, 'Flipped payload char must fail FNV-16 checksum');
+});
+
+test('Prompt 13: CustomTrackStore enforces 12-slot cap, quota errors, and corrupt JSON recovery', () => {
+  const mem = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+  mem.set('apex_ridge_custom_tracks_v1', '{not-valid-json');
+  const store = new CustomTrackStore(mockStorage);
+  assert.equal(store.listSaved().length, 0, 'Corrupt JSON must fall back cleanly');
+  assert.equal(store.listBuiltIn().length, 3, 'Must expose 3 built-in showcase tracks');
+
+  for (let i = 0; i < MAX_SAVED_CUSTOM_TRACKS; i++) {
+    const bp = createBlankTrackBlueprint(`Track ${i + 1}`);
+    const res = store.save(bp, true);
+    assert.equal(res.ok, true, `Save #${i + 1} failed: ${res.error}`);
+  }
+  assert.equal(store.listSaved().length, MAX_SAVED_CUSTOM_TRACKS);
+
+  const overflow = store.save(createBlankTrackBlueprint('Overflow'), true);
+  assert.equal(overflow.ok, false, '13th distinct saved track must be rejected');
+
+  const first = store.listSaved()[0];
+  first.name = 'Updated Track 1';
+  const upd = store.save(first, false);
+  assert.equal(upd.ok, true, 'In-place update within 12-slot cap must succeed');
+  assert.equal(store.getById(first.id)?.name, 'Updated Track 1');
+
+  const quotaStorage = {
+    getItem: () => null,
+    setItem: () => {
+      const err = new Error('Storage full');
+      err.name = 'QuotaExceededError';
+      throw err;
+    },
+  };
+  const qStore = new CustomTrackStore(quotaStorage);
+  const qRes = qStore.save(createBlankTrackBlueprint('Quota Test'));
+  assert.equal(qRes.ok, false);
+  assert.ok(qRes.error && /quota/i.test(qRes.error));
+});
+
+test('Prompt 13: custom ramp evaluation curve-in, ghost/replay scoping, and KeyB keybind', () => {
+  setActiveCustomTrack(null);
+  const angleDeg = 22;
+  const tanAngle = Math.tan((angleDeg * Math.PI) / 180);
+  const ramp = {
+    id: 'r1',
+    startX: 100,
+    endX: 112,
+    lengthM: 12,
+    angleDeg,
+    tanAngle,
+    baseY: 5,
+  };
+  const before = evaluateCustomRampAt(ramp, 99.9);
+  assert.equal(before.onRamp, false);
+  const entry = evaluateCustomRampAt(ramp, 100);
+  assert.equal(entry.onRamp, true);
+  assert.ok(Math.abs(entry.slope) < 1e-6, 'Ramp entry slope must curve in smoothly from 0');
+  const mid = evaluateCustomRampAt(ramp, 108);
+  assert.equal(mid.onRamp, true);
+  assert.ok(Math.abs(mid.slope - tanAngle) < 1e-6, 'Ramp slope past 20% must match tan(angleDeg)');
+
+  // GhostStorage CUSTOM- scope never leaks procedural biome ghost
+  const gMem = new Map<string, string>();
+  const ghostStore = new GhostStorage({
+    getItem: (k: string) => gMem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      gMem.set(k, v);
+    },
+  });
+  const sampleFrames: GhostFrame[] = [
+    { t: 0, x: 0, y: 0, rot: 0, wheelOffsets: [0, 0], wheelSpin: 0, boost: false },
+    { t: 1, x: 15, y: 0, rot: 0, wheelOffsets: [0, 0], wheelSpin: 5, boost: false },
+  ];
+  ghostStore.maybeSaveRun('alpine', 'baja-truck', 450, sampleFrames, 'RIDGE-2026');
+  assert.ok(ghostStore.getGhost('alpine', 'RIDGE-2026') !== null);
+  assert.equal(
+    ghostStore.getGhost('alpine', 'CUSTOM-my-track'),
+    null,
+    'CUSTOM- scope must never fall back to procedural biome ghost'
+  );
+
+  // ReplayRingBuffer clears when track scope switches
+  const ring = new ReplayRingBuffer();
+  ring.setTrackScope('proc');
+  ring.recordStep(0.05, (slot) => {
+    slot.t = 1.0;
+  });
+  assert.ok(ring.count >= 1);
+  ring.setTrackScope('CUSTOM-abc');
+  assert.equal(ring.count, 0, 'Switching track scope must clear replay ring buffer');
+  assert.equal(ring.customTrackId, 'CUSTOM-abc');
+
+  // KeyB keybind mapped without disturbing existing bindings
+  assert.equal(resolveDrivingKeyAction('KeyB', 'b'), 'track-editor');
+  assert.equal(resolveDrivingKeyAction('KeyG', 'g'), 'garage');
+  assert.equal(resolveDrivingKeyAction('KeyP', 'p'), 'photo');
+  assert.equal(resolveDrivingKeyAction('KeyR', 'r'), 'restart');
+});
+
+test('Prompt 13: all 3 built-in showcase tracks pass deterministic Autoplay stress-test', () => {
+  assert.equal(BUILT_IN_SHOWCASE_TRACKS.length, 3);
+  for (const track of BUILT_IN_SHOWCASE_TRACKS) {
+    const val = validateCustomTrack(track);
+    assert.equal(
+      val.errorCount,
+      0,
+      `Showcase "${track.name}" has validation errors: ${val.messages
+        .filter((m) => m.severity === 'error')
+        .map((m) => m.text)
+        .join('; ')}`
+    );
+    const res = runCustomTrackAutoplayTest(track, 'baja-truck', 'safe-explorer', 'standard');
+    assert.equal(
+      res.passed,
+      true,
+      `Showcase "${track.name}" failed Autoplay: ${res.summary} (endReason=${res.endReason}, maxDist=${res.maxDistanceM.toFixed(
+        1
+      )}/${res.goalX}m, failX=${res.failX}, fuelLeft=${res.fuelLeftPct.toFixed(1)}%)`
+    );
+    assert.equal(res.endReason, 'completed');
+    assert.ok(res.trace.length > 10, `Showcase "${track.name}" should emit velocity trace points`);
+  }
+});

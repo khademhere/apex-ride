@@ -117,11 +117,23 @@ export class ReplayRingBuffer {
   private writeHead = 0;
   private validCount = 0;
   private accum = 0;
+  private trackId: string | null = null;
 
   constructor(capacity = REPLAY_CAPACITY) {
     this.frames = [];
     for (let i = 0; i < capacity; i++) {
       this.frames.push(createEmptyReplayFrame());
+    }
+  }
+
+  public get customTrackId(): string | null {
+    return this.trackId;
+  }
+
+  public setTrackScope(customTrackId: string | null): void {
+    if (this.trackId !== customTrackId) {
+      this.trackId = customTrackId;
+      this.reset();
     }
   }
 

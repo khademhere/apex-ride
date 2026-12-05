@@ -3,6 +3,7 @@ import { BIOMES, BiomeId, BridgeLoadPoint, GameModeId, HazardIntensity } from '.
 import {
   CHUNK_WIDTH,
   createMulberry32,
+  getActiveCustomTrack,
   getActiveTerrainSeedUint,
   mixSeed,
   terrainHeightAt,
@@ -23,10 +24,122 @@ export interface BridgeSpan {
   sag: number;
 }
 
+export interface CustomRampSpan {
+  id: string;
+  startX: number;
+  endX: number;
+  lengthM: number;
+  angleDeg: number;
+  baseY: number;
+  tanAngle: number;
+}
+
+export interface CustomBridgeSpan extends BridgeSpan {
+  id: string;
+  collapsing: boolean;
+}
+
+export function getCustomBridgeSpans(): CustomBridgeSpan[] {
+  const custom = getActiveCustomTrack();
+  if (!custom) return [];
+  const out: CustomBridgeSpan[] = [];
+  const objs = custom.blueprint.objects;
+  for (let i = 0; i < objs.length; i++) {
+    const o = objs[i];
+    if (o.kind !== 'suspension-bridge' && o.kind !== 'collapsing-bridge') continue;
+    const spanM = Math.max(20, Math.min(36, o.spanM ?? 26));
+    const startX = o.x;
+    const endX = startX + spanM;
+    const y0 = terrainHeightAt(startX);
+    const y1 = terrainHeightAt(endX);
+    out.push({
+      id: o.id,
+      chunkIndex: Math.floor(startX / PROP_CHUNK_WIDTH),
+      startX,
+      endX,
+      anchorY0: y0 + 0.04,
+      anchorY1: y1 + 0.04,
+      sag: -0.65,
+      collapsing: o.kind === 'collapsing-bridge',
+    });
+  }
+  return out;
+}
+
+export function getCustomRampSpans(): CustomRampSpan[] {
+  const custom = getActiveCustomTrack();
+  if (!custom) return [];
+  const out: CustomRampSpan[] = [];
+  const objs = custom.blueprint.objects;
+  for (let i = 0; i < objs.length; i++) {
+    const o = objs[i];
+    if (o.kind !== 'launch-ramp') continue;
+    const lengthM = Math.max(6, Math.min(14, o.lengthM ?? 9));
+    const angleDeg = Math.max(10, Math.min(26, o.angleDeg ?? 16));
+    const rad = (angleDeg * Math.PI) / 180;
+    const startX = o.x;
+    out.push({
+      id: o.id,
+      startX,
+      endX: startX + lengthM,
+      lengthM,
+      angleDeg,
+      baseY: terrainHeightAt(startX),
+      tanAngle: Math.tan(rad),
+    });
+  }
+  return out;
+}
+
+/**
+ * Evaluates a smooth curve-in launch ramp deck (first 20% parabolic blend prevents
+ * front-bumper snagging; sharp ballistic drop-off at startX + lengthM).
+ */
+export function evaluateCustomRampAt(
+  ramp: CustomRampSpan,
+  x: number
+): { onRamp: boolean; deckY: number; slope: number } {
+  if (x < ramp.startX || x > ramp.endX) {
+    return { onRamp: false, deckY: terrainHeightAt(x), slope: terrainSlopeAt(x) };
+  }
+  const u = Math.max(0, Math.min(1, (x - ramp.startX) / Math.max(0.1, ramp.lengthM)));
+  const scale = ramp.lengthM * ramp.tanAngle;
+  let relY: number;
+  let relSlope: number;
+  if (u < 0.2) {
+    // f(u) = u^2 / 0.4 => f(0)=0, f'(0)=0, f(0.2)=0.1, f'(0.2)=1.0
+    relY = ((u * u) / 0.4) * scale;
+    relSlope = (u / 0.2) * ramp.tanAngle;
+  } else {
+    relY = (u - 0.1) * scale;
+    relSlope = ramp.tanAngle;
+  }
+  const deckY = Math.max(terrainHeightAt(x) + 0.02, ramp.baseY + relY);
+  return { onRamp: true, deckY, slope: relSlope };
+}
+
+export function getCustomFinishX(): number | null {
+  const custom = getActiveCustomTrack();
+  if (!custom) return null;
+  const arch = custom.blueprint.objects.find((o) => o.kind === 'finish-arch');
+  return arch ? arch.x : custom.blueprint.goalX;
+}
+
 export function getBridgeSpanForChunk(
   chunkIndex: number,
   seedUint: number = getActiveTerrainSeedUint()
 ): BridgeSpan | null {
+  const custom = getActiveCustomTrack();
+  if (custom) {
+    const chunkStart = chunkIndex * PROP_CHUNK_WIDTH;
+    const chunkEnd = chunkStart + PROP_CHUNK_WIDTH;
+    const spans = getCustomBridgeSpans();
+    // Prefer a bridge anchored in this chunk, otherwise any bridge overlapping it
+    const owned = spans.find((s) => s.startX >= chunkStart && s.startX < chunkEnd);
+    if (owned) return owned;
+    const overlapping = spans.find((s) => s.startX < chunkEnd && s.endX > chunkStart);
+    return overlapping ?? null;
+  }
   if (chunkIndex < 1) return null;
   const rng = createMulberry32(mixSeed(seedUint, chunkIndex, 53));
   const roll = rng();
@@ -251,10 +364,11 @@ export class WorldPropsManager {
       this.finishArchGroup = null;
     }
 
-    if (this.gameMode !== 'time-attack') return;
+    const customFinishX = getCustomFinishX();
+    if (customFinishX === null && this.gameMode !== 'time-attack') return;
 
     const arch = new THREE.Group();
-    const fx = 1000;
+    const fx = customFinishX !== null ? customFinishX : 1000;
     const fy = terrainHeightAt(fx);
 
     for (const side of [-3.4, 3.4]) {
@@ -289,7 +403,7 @@ export class WorldPropsManager {
     ctx.font = 'bold 34px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('1000M FINISH', 256, 49);
+    ctx.fillText(`${Math.round(fx)}M FINISH`, 256, 49);
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -430,20 +544,149 @@ export class WorldPropsManager {
     return g;
   }
 
+  private buildRampMesh(ramp: CustomRampSpan): THREE.Group {
+    const g = new THREE.Group();
+    const segs = 12;
+    const deckW = 4.6;
+    const halfW = deckW * 0.5;
+    const positions: number[] = [];
+    const indices: number[] = [];
+
+    // Build solid extruded wedge matching evaluateCustomRampAt exactly
+    for (let i = 0; i <= segs; i++) {
+      const u = i / segs;
+      const wx = ramp.startX + u * ramp.lengthM;
+      const topY = evaluateCustomRampAt(ramp, wx).deckY;
+      const botY = Math.min(terrainHeightAt(wx) - 0.65, ramp.baseY - 0.5);
+      // 4 verts per slice: topL, topR, botL, botR
+      positions.push(
+        wx, topY, -halfW,
+        wx, topY, halfW,
+        wx, botY, -halfW,
+        wx, botY, halfW
+      );
+      if (i < segs) {
+        const a = i * 4;
+        const b = (i + 1) * 4;
+        // Top deck
+        indices.push(a, a + 1, b, b, a + 1, b + 1);
+        // Back side (-Z)
+        indices.push(a, b, a + 2, b, b + 2, a + 2);
+        // Front side (+Z)
+        indices.push(a + 1, a + 3, b + 1, b + 1, a + 3, b + 3);
+      }
+    }
+    // End drop-off wall at u=1
+    const last = segs * 4;
+    indices.push(last, last + 2, last + 1, last + 1, last + 2, last + 3);
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    const body = new THREE.Mesh(geo, this.towerMat);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    g.add(body);
+
+    // High-visibility glowing chevron deck rails & takeoff lip bar
+    for (let i = 1; i < segs; i += 2) {
+      const wx = ramp.startX + (i / segs) * ramp.lengthM;
+      const ev = evaluateCustomRampAt(ramp, wx);
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.42, 0.06, deckW - 0.4),
+        this.accentMat
+      );
+      strip.position.set(wx, ev.deckY + 0.02, 0);
+      strip.rotation.z = Math.atan(ev.slope);
+      g.add(strip);
+    }
+    const lipEv = evaluateCustomRampAt(ramp, ramp.endX);
+    const lipBar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.16, deckW + 0.18),
+      this.finishMat
+    );
+    lipBar.position.set(ramp.endX - 0.14, lipEv.deckY - 0.02, 0);
+    g.add(lipBar);
+
+    for (const zSide of [-halfW + 0.1, halfW - 0.1]) {
+      const railPost = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 0.9, 0.18),
+        this.accentMat
+      );
+      railPost.position.set(ramp.endX - 0.18, lipEv.deckY + 0.42, zSide);
+      g.add(railPost);
+    }
+    return g;
+  }
+
   private buildChunk(chunkIndex: number): PropChunk {
     const group = new THREE.Group();
+    const custom = getActiveCustomTrack();
+    const startX = chunkIndex * PROP_CHUNK_WIDTH;
+    const endX = startX + PROP_CHUNK_WIDTH;
+    const destructibles: DestructibleProp[] = [];
+
+    if (custom) {
+      const bridges = getCustomBridgeSpans().filter(
+        (b) => b.startX >= startX && b.startX < endX
+      );
+      let primaryBridge: BridgeSpan | null = null;
+      for (const b of bridges) {
+        if (!primaryBridge) primaryBridge = b;
+        // Render solid suspension bridge mesh here; collapsing bridges are rendered by HazardManager
+        // (or rendered as solid fallback if hazards are turned OFF).
+        if (!b.collapsing || this.hazardsIntensity === 'off') {
+          group.add(this.buildBridgeMesh(b));
+        }
+      }
+
+      const ramps = getCustomRampSpans().filter(
+        (r) => r.startX >= startX && r.startX < endX
+      );
+      for (const r of ramps) {
+        group.add(this.buildRampMesh(r));
+      }
+
+      let propSeq = 0;
+      for (const o of custom.blueprint.objects) {
+        if (o.kind !== 'prop-cluster') continue;
+        if (o.x < startX || o.x >= endX) continue;
+        const kind: 'crate' | 'barrel' | 'crystal' =
+          this.biomeId === 'aurora'
+            ? 'crystal'
+            : propSeq % 2 === 0
+            ? 'crate'
+            : 'barrel';
+        for (let s = 0; s < 2; s++) {
+          const sx = o.x + s * 0.85;
+          const sy = terrainHeightAt(sx);
+          const mesh = this.buildDestructible(kind, sx, sy);
+          group.add(mesh);
+          destructibles.push({
+            id: chunkIndex * 40 + propSeq * 4 + s,
+            x: sx,
+            y: sy + 0.4,
+            hit: false,
+            mesh,
+            kind,
+          });
+        }
+        propSeq++;
+      }
+
+      return { index: chunkIndex, group, bridge: primaryBridge, destructibles };
+    }
+
     const seedUint = getActiveTerrainSeedUint();
     const rng = createMulberry32(mixSeed(seedUint, chunkIndex, 71));
     const bridge = getBridgeSpanForChunk(chunkIndex, seedUint);
-    const destructibles: DestructibleProp[] = [];
 
     if (bridge && !isCollapsingBridgeChunk(chunkIndex, seedUint, this.hazardsIntensity)) {
       group.add(this.buildBridgeMesh(bridge));
     }
 
-    // 250m Milestone Checkpoints
-    const startX = chunkIndex * PROP_CHUNK_WIDTH;
-    const endX = startX + PROP_CHUNK_WIDTH;
+    // 250m Milestone Checkpoints (procedural tracks only so custom track Fuel-Gap Validator stays accurate)
     const firstCheckpoint = Math.ceil(startX / 250) * 250;
     if (firstCheckpoint >= 250 && firstCheckpoint < endX) {
       group.add(this.buildCheckpointGate(firstCheckpoint));
@@ -485,6 +728,10 @@ export class WorldPropsManager {
   }
 
   public isOnBridge(x: number): boolean {
+    if (getActiveCustomTrack()) {
+      const spans = getCustomBridgeSpans();
+      return spans.some((s) => x >= s.startX && x <= s.endX);
+    }
     const span = getBridgeSpanForChunk(Math.floor(x / PROP_CHUNK_WIDTH));
     return Boolean(span && x >= span.startX && x <= span.endX);
   }
@@ -518,8 +765,10 @@ export class WorldPropsManager {
       }
     }
 
-    // Check 250m milestone gates
-    if (callbacks?.onCheckpoint && x >= 250) {
+    const customFinishX = getCustomFinishX();
+
+    // Check 250m milestone gates (procedural tracks only — custom tracks rely on placed fuel canisters)
+    if (customFinishX === null && callbacks?.onCheckpoint && x >= 250) {
       const latestGate = Math.floor(x / 250) * 250;
       if (latestGate >= 250 && !this.triggeredCheckpoints.has(latestGate)) {
         this.triggeredCheckpoints.add(latestGate);
@@ -527,8 +776,10 @@ export class WorldPropsManager {
       }
     }
 
-    // Check 1,000m Finish Arch
-    if (this.gameMode === 'time-attack' && !this.finishTriggered && x >= 1000) {
+    // Check Finish Arch (custom track goalX or Time Attack 1,000m)
+    const finishTargetX =
+      customFinishX !== null ? customFinishX : this.gameMode === 'time-attack' ? 1000 : null;
+    if (finishTargetX !== null && !this.finishTriggered && x >= finishTargetX) {
       this.finishTriggered = true;
       callbacks?.onFinishLine?.();
     }

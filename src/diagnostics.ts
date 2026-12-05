@@ -150,6 +150,7 @@ export type KeybindAction =
   | 'mute'
   | 'restart'
   | 'controls'
+  | 'track-editor'
   | 'escape';
 
 /**
@@ -178,6 +179,7 @@ export function resolveDrivingKeyAction(
   if (code === 'KeyP') return 'photo';
   if (code === 'KeyM') return 'mute';
   if (code === 'KeyR') return 'restart';
+  if (code === 'KeyB') return 'track-editor';
   return null;
 }
 

@@ -14,6 +14,7 @@ import {
   BiomeId,
   CameraMode,
   ControlInput,
+  CustomTrackBlueprint,
   DynamicWeatherState,
   GameModeId,
   GamePhase,
@@ -38,6 +39,7 @@ import {
   TerrainManager,
   generateRandomSeedCode,
   getActiveTerrainSeedUint,
+  setActiveCustomTrack,
   setActiveTerrainSeed,
   terrainHeightAt,
 } from './terrain';
@@ -87,6 +89,8 @@ import {
   saveUserPrefs,
 } from './diagnostics';
 import { runAutoplayAuditSuite } from './autoplayAudit';
+import { compileCustomTrack } from './trackSerializer';
+import { TrackEditorController } from './trackEditor';
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -138,6 +142,7 @@ class ApexRidgeApp {
   private readonly benchmark: BenchmarkController;
   private readonly contextGuard: WebGLContextGuard;
   private readonly photoMode: PhotoModeController;
+  private readonly trackEditor: TrackEditorController;
   private readonly garage: GarageStore;
   private readonly liveryStore: LiveryStore;
   private readonly director = new DirectorController();
@@ -174,6 +179,7 @@ class ApexRidgeApp {
   private timeOfDayMode: TimeOfDayMode = 'dynamic';
   private timeOfDayState!: TimeOfDayLightingState;
   private timeOfDayElapsed = 0;
+  private activeCustomBlueprint: CustomTrackBlueprint | null = null;
 
   private prefs: UserAppPrefs;
   private packConfig: PackRaceConfig;
@@ -585,12 +591,41 @@ class ApexRidgeApp {
       onUpdateHazardConfig: (patch) => this.updateHazardConfig(patch),
       onUpdateAudioMixer: (patch) => this.updateAudioMixer(patch),
       onResetSave: () => this.resetGarageSave(),
+      onOpenTrackEditor: () => this.openTrackEditor(),
+      onExitCustomTrack: () => this.exitCustomTrack(),
       onPedalChange: (pedal, pressed) => {
         this.audio.unlock();
         if (pedal === 'gas') this.pedalGasHeld = pressed;
         else if (pedal === 'brake') this.pedalBrakeHeld = pressed;
         else this.pedalNitroHeld = pressed;
       },
+    });
+
+    this.trackEditor = new TrackEditorController(rootEl, {
+      onOpenStateChange: (open) => {
+        this.keysHeld.clear();
+        this.pedalGasHeld = false;
+        this.pedalBrakeHeld = false;
+        this.pedalNitroHeld = false;
+        if (open) {
+          this.audio.setPaused(true);
+        } else {
+          this.lastTimestamp = performance.now();
+          this.accumulator = 0;
+          this.audio.setPaused(
+            this.phase === 'title' ||
+              this.phase === 'paused' ||
+              this.phase === 'gameover' ||
+              this.photoMode.active ||
+              this.garageOpen ||
+              this.replay.active ||
+              this.visibilityPaused
+          );
+        }
+        this.pushHudSnapshot();
+      },
+      onPlayTrack: (bp, withAutoplay) => this.playCustomTrack(bp, withAutoplay),
+      onReturnToProcedural: () => this.exitCustomTrack(),
     });
 
     this.photoMode = new PhotoModeController(rootEl, {
@@ -710,8 +745,20 @@ class ApexRidgeApp {
         return;
       }
 
+      if (this.trackEditor.isOpen()) {
+        return;
+      }
+
       const code = e.code;
       const action = resolveDrivingKeyAction(code, e.key);
+
+      if (action === 'track-editor') {
+        if (!this.benchmark.running && !this.hud.isControlsOpen() && !this.benchmark.scorecardOpen) {
+          e.preventDefault();
+          this.openTrackEditor();
+          return;
+        }
+      }
 
       if (action === 'controls') {
         e.preventDefault();
@@ -936,7 +983,8 @@ class ApexRidgeApp {
             this.phase === 'gameover' ||
             this.photoMode.active ||
             this.garageOpen ||
-            this.replay.active
+            this.replay.active ||
+            this.trackEditor.isOpen()
         );
       }
     });
@@ -1407,12 +1455,76 @@ class ApexRidgeApp {
     this.pushHudSnapshot();
   }
 
+  private getGhostScopeKey(): string {
+    return this.activeCustomBlueprint
+      ? `CUSTOM-${this.activeCustomBlueprint.id}`
+      : this.seedCode;
+  }
+
+  private openTrackEditor(): void {
+    if (this.benchmark.running) return;
+    if (this.photoMode.active) this.togglePhotoMode(false);
+    if (this.replay.active) this.exitReplay();
+    if (this.garageOpen) this.toggleGarage(false);
+    this.hud.toggleDrawer(false);
+    this.hud.toggleControlsModal(false);
+    if (this.activeCustomBlueprint && (this.phase === 'playing' || this.phase === 'paused' || this.phase === 'gameover')) {
+      this.trackEditor.setLastRunPin(this.physics.distance, this.activeCustomBlueprint.id);
+    }
+    this.trackEditor.open();
+  }
+
+  private playCustomTrack(blueprint: CustomTrackBlueprint, withAutoplay: boolean): void {
+    const compiled = compileCustomTrack(blueprint);
+    this.activeCustomBlueprint = compiled.blueprint;
+    setActiveCustomTrack(compiled);
+    this.replay.buffer.setTrackScope(compiled.blueprint.id);
+
+    if (compiled.blueprint.biomeId !== this.biomeId) {
+      this.applyBiome(compiled.blueprint.biomeId);
+    }
+    this.timeOfDayMode = compiled.blueprint.timeOfDay;
+    this.hazardConfig = {
+      ...this.hazardConfig,
+      weatherMode: compiled.blueprint.weatherMode,
+    };
+    this.hazards.setConfig(this.hazardConfig);
+    this.weather.setWeatherMode(compiled.blueprint.weatherMode);
+
+    this.autoplayEnabled = withAutoplay;
+    this.restartRun();
+    this.challenges.enqueueToast(
+      'mode',
+      `CUSTOM TRACK · ${compiled.blueprint.name.toUpperCase()}`,
+      `Goal ${Math.round(compiled.blueprint.goalX)}m · ${withAutoplay ? 'Live AI Drive' : 'Manual Test-Drive'}`,
+      '#F2D7EE'
+    );
+    this.pushHudSnapshot();
+  }
+
+  private exitCustomTrack(): void {
+    if (!this.activeCustomBlueprint) return;
+    this.activeCustomBlueprint = null;
+    setActiveCustomTrack(null);
+    this.replay.buffer.setTrackScope(null);
+    this.trackEditor.setLastRunPin(null, null);
+    this.restartRun();
+    this.challenges.enqueueToast(
+      'mode',
+      'PROCEDURAL WORLD RESTORED',
+      `Seed ${this.seedCode}`,
+      '#38bdf8'
+    );
+    this.pushHudSnapshot();
+  }
+
   private selectBiome(id: BiomeId): void {
+    const ghostScope = this.getGhostScopeKey();
     if (this.phase === 'playing') {
-      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance, this.seedCode);
+      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance, ghostScope);
     }
     this.applyBiome(id);
-    this.ghost.startNewRun(id, this.seedCode);
+    this.ghost.startNewRun(id, ghostScope);
     this.pushHudSnapshot();
   }
 
@@ -1428,8 +1540,9 @@ class ApexRidgeApp {
     if (this.replay.active) {
       this.replay.exit();
     }
+    const ghostScope = this.getGhostScopeKey();
     if (this.phase === 'playing' || this.phase === 'gameover') {
-      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance, this.seedCode);
+      this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance, ghostScope);
     }
     this.garageOpen = false;
     this.keysHeld.clear();
@@ -1448,9 +1561,10 @@ class ApexRidgeApp {
     this.slowMoActive = false;
     this.runElapsed = 0;
     this.lastBrakeInput = 0;
+    this.replay.buffer.setTrackScope(this.activeCustomBlueprint?.id ?? null);
     this.replay.buffer.reset();
     this.proTelemetry.resetHistory();
-    this.ghost.startNewRun(this.biomeId, this.seedCode);
+    this.ghost.startNewRun(this.biomeId, ghostScope);
     this.terrain.setFuelSpacing(this.gameMode === 'eco-fuel' ? 1.35 : 1);
     this.terrain.resetCollectibles();
     this.terrain.update(0, this.simTime);
@@ -1987,7 +2101,8 @@ class ApexRidgeApp {
           bridgeLoads ?? [],
           this.rivalContactsScratch,
           this.hazards,
-          playerEnv
+          playerEnv,
+          this.activeCustomBlueprint ? this.activeCustomBlueprint.goalX : 1000
         );
         if (packEvents.playerTookLead || packEvents.playerOvertakeEvent) {
           this.audio.playPositionOvertake(packEvents.playerTookLead);
@@ -2113,10 +2228,13 @@ class ApexRidgeApp {
             this.worldProps.reset();
             this.autoplayAI.reset();
           } else {
-            if (this.gameMode === 'eco-fuel') {
+            if (this.gameMode === 'eco-fuel' && !this.activeCustomBlueprint) {
               this.challenges.recordEcoDistance(this.biomeId, this.physics.distance);
             }
-            this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance, this.seedCode);
+            if (this.activeCustomBlueprint) {
+              this.trackEditor.setLastRunPin(this.physics.distance, this.activeCustomBlueprint.id);
+            }
+            this.ghost.finalizeRun(this.biomeId, this.vehicleId, this.physics.distance, this.getGhostScopeKey());
             this.setPhase('gameover');
             break;
           }
@@ -2233,7 +2351,7 @@ class ApexRidgeApp {
       this.physics.rpm,
       activeInput.throttle,
       maxSkid,
-      this.phase === 'playing' && !this.garageOpen && !this.visibilityPaused,
+      this.phase === 'playing' && !this.garageOpen && !this.visibilityPaused && !this.trackEditor.isOpen(),
       nitroActive
     );
 
@@ -2552,6 +2670,9 @@ class ApexRidgeApp {
       windDirection: this.weatherStateScratch.windDirection,
       rockslideWarningActive: this.rockslideWarningActive,
       activeHazardTag: this.activeHazardTag,
+      trackEditorOpen: this.trackEditor.isOpen(),
+      activeCustomTrackName: this.activeCustomBlueprint?.name ?? null,
+      activeCustomTrackGoalX: this.activeCustomBlueprint?.goalX ?? null,
     };
     this.hud.update(snap, this.garage.getSnapshot(), this.liveryStore.getLivery(this.vehicleId));
   }
@@ -2649,6 +2770,12 @@ class ApexRidgeApp {
       return;
     }
 
+    if (this.trackEditor.isOpen()) {
+      this.audio.updateContinuous(0, 0, 0, false, false);
+      this.scheduleNextTick();
+      return;
+    }
+
     const maxDt = this.isSoftwareGl ? 0.085 : 0.05;
     const dt = Math.min(Math.max(rawDt, 0.001), maxDt);
 
@@ -2729,7 +2856,10 @@ class ApexRidgeApp {
       this.applyReplayFrameToScene(f, true);
     } else {
       const worldPaused =
-        this.phase === 'paused' || this.garageOpen || this.benchmark.scorecardOpen;
+        this.phase === 'paused' ||
+        this.garageOpen ||
+        this.benchmark.scorecardOpen ||
+        this.trackEditor.isOpen();
       const slowMo =
         !worldPaused && this.phase === 'playing' && !this.benchmark.running
           ? this.director.updateSlowMo(this.slowMoEnabled, this.physics, dt)
@@ -2803,7 +2933,29 @@ class ApexRidgeApp {
             }
           },
           onFinishLine: () => {
-            if (this.phase !== 'playing' || this.gameMode !== 'time-attack') return;
+            if (this.phase !== 'playing') return;
+            if (this.activeCustomBlueprint) {
+              this.audio.playStuntBank(5);
+              this.trackEditor.setLastRunPin(
+                this.activeCustomBlueprint.goalX,
+                this.activeCustomBlueprint.id
+              );
+              this.challenges.enqueueToast(
+                'mode',
+                `${this.activeCustomBlueprint.name.toUpperCase()} CLEARED · ${this.runElapsed.toFixed(2)}s`,
+                `${Math.round(this.activeCustomBlueprint.goalX)}m Custom Finish · Press [B] to Edit`,
+                '#F2D7EE'
+              );
+              this.ghost.finalizeRun(
+                this.biomeId,
+                this.vehicleId,
+                this.physics.distance,
+                this.getGhostScopeKey()
+              );
+              this.setPhase('gameover');
+              return;
+            }
+            if (this.gameMode !== 'time-attack') return;
             const prevAch = this.challenges.getUnlockedCount();
             const res = this.challenges.recordSprintGate(
               1000,
@@ -3023,6 +3175,7 @@ class ApexRidgeApp {
     this.skyLightning.dispose();
     this.weather.dispose();
     this.photoMode.dispose();
+    this.trackEditor.dispose();
     this.raceHud.dispose();
     this.raceTelemetry.dispose();
     this.benchmark.dispose();

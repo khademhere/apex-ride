@@ -5,6 +5,7 @@ import {
   BridgeLoadPoint,
   CollectibleItem,
   ControlInput,
+  CustomTrackBlueprint,
   DynamicWeatherState,
   GameModeId,
   HazardConfig,
@@ -18,12 +19,15 @@ import {
   CHUNK_WIDTH,
   DEFAULT_SEED_CODE,
   generateChunkCollectibles,
+  getActiveCustomTrack,
   getActiveTerrainSeedCode,
   getActiveTerrainSeedUint,
+  setActiveCustomTrack,
   setActiveTerrainSeed,
   terrainHeightAt,
   terrainSlopeAt,
 } from './terrain';
+import { compileCustomTrack } from './trackSerializer';
 import {
   FIXED_DT,
   PhysicsEnvModifiers,
@@ -1195,6 +1199,263 @@ export function runAutoplayAuditSuite(
     elapsedWallMs: Number((performance.now() - t0).toFixed(1)),
     results,
   };
+}
+
+export interface CustomTrackTracePoint {
+  x: number;
+  y: number;
+  speedKmh: number;
+  aiState: AIStateLabel;
+}
+
+export interface CustomTrackAutoplayResult {
+  passed: boolean;
+  endReason: AuditEndReason;
+  summary: string;
+  goalX: number;
+  maxDistanceM: number;
+  finishTimeSec: number | null;
+  peakSpeedKmh: number;
+  maxStallSec: number;
+  flipsLanded: number;
+  fuelLeftPct: number;
+  fuelCollectedCount: number;
+  stateTransitionsPerSec: number;
+  failX: number | null;
+  failY: number | null;
+  elapsedWallMs: number;
+  trace: CustomTrackTracePoint[];
+}
+
+/**
+ * Deterministic headless 120 Hz Autoplay stress-test for any CustomTrackBlueprint.
+ * Restores the previous active custom track and procedural terrain seed in `finally`.
+ */
+export function runCustomTrackAutoplayTest(
+  blueprint: CustomTrackBlueprint,
+  vehicleId: VehicleId = 'baja-truck',
+  personality: AiPersonalityId = 'safe-explorer',
+  hazardIntensity: HazardIntensity = 'standard'
+): CustomTrackAutoplayResult {
+  const wallStart = performance.now();
+  const prevCustom = getActiveCustomTrack();
+  const prevSeed = getActiveTerrainSeedCode();
+
+  try {
+    const compiled = compileCustomTrack(blueprint);
+    const goalX = compiled.blueprint.goalX;
+    setActiveTerrainSeed(DEFAULT_SEED_CODE);
+    setActiveCustomTrack(compiled);
+
+    const maxSimSec = Math.max(60, Math.min(170, Math.ceil(goalX / 8.5)));
+    const totalSteps = Math.ceil(maxSimSec / FIXED_DT);
+
+    const phys = new VehiclePhysics(vehicleId);
+    const ai = new PredictiveAutoplay();
+    const hazCfg: HazardConfig = {
+      intensity: hazardIntensity,
+      weatherMode: compiled.blueprint.weatherMode,
+      photosensitivitySafe: false,
+    };
+    const hazardMgr = new HazardManager(compiled.blueprint.biomeId, hazCfg);
+
+    const chunkCollectibles = new Map<number, CollectibleItem[]>();
+    const getNearby = (cx: number): CollectibleItem[] => {
+      const cur = Math.floor(cx / CHUNK_WIDTH);
+      const out: CollectibleItem[] = [];
+      for (let i = cur - 1; i <= cur + 2; i++) {
+        if (i < 0) continue;
+        let list = chunkCollectibles.get(i);
+        if (!list) {
+          list = generateChunkCollectibles(i, 1);
+          chunkCollectibles.set(i, list);
+        }
+        for (let j = 0; j < list.length; j++) {
+          if (!list[j].collected) out.push(list[j]);
+        }
+      }
+      return out;
+    };
+
+    const hazEvents: HazardStepEvents = {
+      boulderHitPlayer: false,
+      boulderImpactStrength: 0,
+      boulderContactX: 0,
+      boulderContactY: 0,
+      boulderRumbleGain: 0,
+      bridgeSnapCount: 0,
+      geyserTelegraphStarted: false,
+      geyserEruptionStarted: false,
+      iceSlipActive: false,
+      rockslideWarningActive: false,
+      activeHazardTag: '',
+    };
+
+    const carQueries: HazardCarQuery[] = [
+      { carIndex: 0, physics: phys, laneZ: 0, active: true },
+    ];
+
+    const trace: CustomTrackTracePoint[] = [];
+    let lastTraceX = -999;
+    let lastTraceT = -999;
+
+    let simTime = 0;
+    let endReason: AuditEndReason = 'timeout';
+    let finishTimeSec: number | null = null;
+    let failX: number | null = null;
+    let failY: number | null = null;
+    let maxDist = 0;
+    let stallTimer = 0;
+    let stallRefX = phys.x;
+    let maxStallSec = 0;
+    let fuelCollectedCount = 0;
+    let prevState: AIStateLabel | '' = '';
+    let stateTransitions = 0;
+    let bridgeLoads: BridgeLoadPoint[] = [];
+    let weatherState: DynamicWeatherState;
+
+    for (let step = 0; step < totalSteps; step++) {
+      simTime += FIXED_DT;
+      const nearby = getNearby(phys.x);
+
+      weatherState = computeDynamicWeatherState(
+        simTime,
+        compiled.blueprint.weatherMode,
+        compiled.blueprint.biomeId,
+        getActiveTerrainSeedUint(),
+        hazardIntensity
+      );
+      hazardMgr.setWeatherModifiers(
+        weatherState.windSpeedMs,
+        weatherState.windDirection,
+        weatherState.globalGripMult
+      );
+      hazardMgr.stepFixed(FIXED_DT, simTime, carQueries, NOOP_PARTICLE_SINK, hazEvents);
+
+      const hazCtx = hazardMgr.getAIHazardTelemetryForCar(phys);
+      const aiOut = ai.compute(phys, nearby, FIXED_DT, false, personality, undefined, hazCtx);
+      const input: ControlInput = aiOut.input;
+
+      if (prevState && aiOut.stateLabel !== prevState) {
+        stateTransitions++;
+      }
+      prevState = aiOut.stateLabel;
+
+      const span = getBridgeSpanForChunk(Math.floor(phys.x / PROP_CHUNK_WIDTH));
+      bridgeLoads =
+        span && phys.x >= span.startX && phys.x <= span.endX
+          ? [{ x: phys.x, weight: phys.spec.mass }]
+          : [];
+
+      const env: PhysicsEnvModifiers = hazardMgr.getEnvModifiersForCar(0, phys);
+      const stepRes = phys.step(input, nearby, FIXED_DT, bridgeLoads, env);
+      fuelCollectedCount += stepRes.collectedFuel;
+
+      if (!Number.isFinite(phys.x) || !Number.isFinite(phys.y) || !Number.isFinite(phys.vx)) {
+        endReason = 'nan-physics';
+        failX = maxDist;
+        failY = terrainHeightAt(maxDist);
+        break;
+      }
+
+      if (phys.x > maxDist) maxDist = phys.x;
+
+      if (Math.abs(phys.x - stallRefX) < 1.2) {
+        stallTimer += FIXED_DT;
+        if (stallTimer > maxStallSec) maxStallSec = stallTimer;
+      } else {
+        stallRefX = phys.x;
+        stallTimer = 0;
+      }
+
+      if (phys.x - lastTraceX >= 5.0 || simTime - lastTraceT >= 0.45) {
+        trace.push({
+          x: Math.round(phys.x * 10) / 10,
+          y: Math.round(phys.y * 10) / 10,
+          speedKmh: Math.round(Math.hypot(phys.vx, phys.vy) * 3.6 * 10) / 10,
+          aiState: aiOut.stateLabel,
+        });
+        lastTraceX = phys.x;
+        lastTraceT = simTime;
+      }
+
+      if (phys.x >= goalX) {
+        endReason = 'completed';
+        finishTimeSec = simTime;
+        trace.push({
+          x: Math.round(phys.x * 10) / 10,
+          y: Math.round(phys.y * 10) / 10,
+          speedKmh: Math.round(Math.hypot(phys.vx, phys.vy) * 3.6 * 10) / 10,
+          aiState: aiOut.stateLabel,
+        });
+        break;
+      }
+
+      if (phys.wrecked) {
+        endReason = 'roof-wreck';
+        failX = Math.round(phys.x * 10) / 10;
+        failY = Math.round(phys.y * 10) / 10;
+        break;
+      }
+
+      if (phys.fuel <= 0 && Math.abs(phys.vx) < 0.45 && phys.groundedWheelCount > 0) {
+        endReason = 'fuel-out';
+        failX = Math.round(phys.x * 10) / 10;
+        failY = Math.round(phys.y * 10) / 10;
+        break;
+      }
+
+      if (stallTimer >= 9.0) {
+        endReason = 'stalled';
+        failX = Math.round(phys.x * 10) / 10;
+        failY = Math.round(phys.y * 10) / 10;
+        break;
+      }
+    }
+
+    if (endReason === 'timeout' && failX === null) {
+      failX = Math.round(phys.x * 10) / 10;
+      failY = Math.round(phys.y * 10) / 10;
+    }
+
+    hazardMgr.dispose();
+
+    const fuelCap = Math.max(1, phys.getEffectiveFuelCapacity());
+    const fuelLeftPct = Math.max(0, Math.min(100, (phys.fuel / fuelCap) * 100));
+    const tps = simTime > 0 ? stateTransitions / simTime : 0;
+    const passed = endReason === 'completed';
+    const summary = passed
+      ? `Cleared ${Math.round(goalX)}m in ${finishTimeSec!.toFixed(2)}s · ${fuelLeftPct.toFixed(0)}% fuel left`
+      : endReason === 'roof-wreck'
+      ? `Roof wreck at ${Math.round(failX ?? maxDist)}m — soften slope or ramp angle nearby.`
+      : endReason === 'fuel-out'
+      ? `Ran out of fuel at ${Math.round(failX ?? maxDist)}m — place a Fuel Canister earlier.`
+      : endReason === 'stalled'
+      ? `Stalled climbing at ${Math.round(failX ?? maxDist)}m — reduce uphill grade or add run-up.`
+      : `Timed out at ${Math.round(maxDist)}m / ${Math.round(goalX)}m.`;
+
+    return {
+      passed,
+      endReason,
+      summary,
+      goalX,
+      maxDistanceM: Number(maxDist.toFixed(1)),
+      finishTimeSec: finishTimeSec !== null ? Number(finishTimeSec.toFixed(2)) : null,
+      peakSpeedKmh: Number(phys.peakSpeedKmh.toFixed(1)),
+      maxStallSec: Number(maxStallSec.toFixed(2)),
+      flipsLanded: phys.flips,
+      fuelLeftPct: Number(fuelLeftPct.toFixed(1)),
+      fuelCollectedCount,
+      stateTransitionsPerSec: Number(tps.toFixed(2)),
+      failX,
+      failY,
+      elapsedWallMs: Number((performance.now() - wallStart).toFixed(1)),
+      trace,
+    };
+  } finally {
+    setActiveCustomTrack(prevCustom);
+    setActiveTerrainSeed(prevSeed);
+  }
 }
 
 function printCliReport(report: AutoplayAuditSuiteReport): void {

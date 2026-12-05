@@ -338,6 +338,9 @@ export class GhostStorage {
   public getGhost(biomeId: BiomeId, seedCode?: string): GhostRecord | null {
     if (seedCode) {
       const seeded = this.seededCache[`${biomeId}:${seedCode}`];
+      if (seedCode.startsWith('CUSTOM-')) {
+        return seeded ?? null;
+      }
       if (seeded) return seeded;
     }
     return this.cache[biomeId] ?? null;

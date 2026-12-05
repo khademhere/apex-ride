@@ -4,6 +4,8 @@ import {
   CHUNK_WIDTH,
   ROAD_HALF_WIDTH,
   createMulberry32,
+  getActiveCustomTrack,
+  getActiveCustomTrackVersion,
   getActiveTerrainSeedUint,
   mixSeed,
   terrainHeightAt,
@@ -99,6 +101,7 @@ export class SceneryManager {
   private buckets: SceneryBucket[] = [];
   private lastCenterChunk = Number.NaN;
   private lastSeedUint = -1;
+  private lastCustomTrackVersion = -1;
 
   // Pre-allocated transforms (zero-GC update path)
   private readonly dummy = new THREE.Object3D();
@@ -423,11 +426,37 @@ export class SceneryManager {
     this.uTime.value = simTime;
     const centerChunk = Math.floor(playerX / CHUNK_WIDTH);
     const activeSeed = getActiveTerrainSeedUint();
-    if (centerChunk === this.lastCenterChunk && activeSeed === this.lastSeedUint) {
+    const customVersion = getActiveCustomTrackVersion();
+    if (
+      centerChunk === this.lastCenterChunk &&
+      activeSeed === this.lastSeedUint &&
+      customVersion === this.lastCustomTrackVersion
+    ) {
       return;
     }
     this.lastCenterChunk = centerChunk;
     this.lastSeedUint = activeSeed;
+    this.lastCustomTrackVersion = customVersion;
+
+    const custom = getActiveCustomTrack();
+    const exclusionZones: Array<{ a: number; b: number }> = [];
+    if (custom) {
+      for (const o of custom.blueprint.objects) {
+        if (o.kind === 'suspension-bridge' || o.kind === 'collapsing-bridge') {
+          exclusionZones.push({ a: o.x - 3, b: o.x + (o.spanM ?? 26) + 3 });
+        } else if (o.kind === 'launch-ramp') {
+          exclusionZones.push({ a: o.x - 2, b: o.x + (o.lengthM ?? 9) + 2 });
+        } else if (o.kind === 'finish-arch') {
+          exclusionZones.push({ a: o.x - 4, b: o.x + 4 });
+        }
+      }
+    }
+    const isExcluded = (wx: number): boolean => {
+      for (let i = 0; i < exclusionZones.length; i++) {
+        if (wx >= exclusionZones[i].a && wx <= exclusionZones[i].b) return true;
+      }
+      return false;
+    };
 
     const densityMult = this.preset === 'high' ? 0.55 : 1.0;
 
@@ -480,17 +509,22 @@ export class SceneryManager {
       const nRocks = Math.round(22 * densityMult);
       for (let i = 0; i < nRocks; i++) {
         const x = baseX + rng() * CHUNK_WIDTH;
-        const y = terrainHeightAt(x);
         const side = rng() < 0.82 ? -1 : 1;
         const z = side < 0 ? -(ROAD_HALF_WIDTH + 0.85 + rng() * 10.5) : ROAD_HALF_WIDTH + 0.14 + rng() * 0.24;
         const s = side < 0 ? 0.65 + rng() * 1.1 : 0.32 + rng() * 0.28;
-        pushInstance('rock', x, y - 0.24, z, rng() * Math.PI * 2, s * (0.9 + rng() * 0.5), s, s * (0.8 + rng() * 0.4));
+        const rot = rng() * Math.PI * 2;
+        const sxm = 0.9 + rng() * 0.5;
+        const szm = 0.8 + rng() * 0.4;
+        if (side > 0 && isExcluded(x)) continue;
+        const y = terrainHeightAt(x);
+        pushInstance('rock', x, y - 0.24, z, rot, s * sxm, s, s * szm);
       }
 
       // Deterministic road mileposts / pylons spaced along shoulder edge
       const nPosts = Math.round(8 * densityMult);
       for (let i = 0; i < nPosts; i++) {
         const x = baseX + (i + 0.35) * (CHUNK_WIDTH / Math.max(1, nPosts));
+        if (isExcluded(x)) continue;
         const y = terrainHeightAt(x);
         pushInstance('post', x, y - 0.18, -(ROAD_HALF_WIDTH + 0.42), 0, 1, 1, 1);
       }
@@ -498,11 +532,14 @@ export class SceneryManager {
       const nAccent = Math.round(34 * densityMult);
       for (let i = 0; i < nAccent; i++) {
         const x = baseX + rng() * CHUNK_WIDTH;
-        const y = terrainHeightAt(x);
         const side = rng() < 0.78 ? -1 : 1;
         const z = side < 0 ? -(ROAD_HALF_WIDTH + 0.55 + rng() * 10.0) : ROAD_HALF_WIDTH + 0.08 + rng() * 0.24;
         const s = side < 0 ? 0.65 + rng() * 0.9 : 0.45 + rng() * 0.42;
-        pushInstance('accent', x, y - 0.22, z, rng() * Math.PI * 2, s, s * (0.75 + rng() * 0.65), s);
+        const rot = rng() * Math.PI * 2;
+        const sym = 0.75 + rng() * 0.65;
+        if (side > 0 && isExcluded(x)) continue;
+        const y = terrainHeightAt(x);
+        pushInstance('accent', x, y - 0.22, z, rot, s, s * sym, s);
       }
     }
 

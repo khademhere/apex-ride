@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { BIOMES, BiomeId, CollectibleItem } from './types';
+import { BIOMES, BiomeId, CollectibleItem, CompiledCustomTrack } from './types';
 import { ProceduralTextureLibrary } from './textures';
+import { sampleCompiledTrackHeight, sampleCompiledTrackSlope } from './trackSerializer';
 
 export const CHUNK_WIDTH = 48;
 export const ROAD_HALF_WIDTH = 4.3;
@@ -73,6 +74,22 @@ export function getActiveTerrainSeedUint(): number {
   return activeSeedUint;
 }
 
+let activeCustomTrack: CompiledCustomTrack | null = null;
+let activeCustomTrackVersion = 0;
+
+export function setActiveCustomTrack(track: CompiledCustomTrack | null): void {
+  activeCustomTrack = track;
+  activeCustomTrackVersion++;
+}
+
+export function getActiveCustomTrack(): CompiledCustomTrack | null {
+  return activeCustomTrack;
+}
+
+export function getActiveCustomTrackVersion(): number {
+  return activeCustomTrackVersion;
+}
+
 function hash1D(n: number, streamTag = 1): number {
   const s = mixSeed(activeSeedUint, n | 0, streamTag);
   return (s & 0xffffff) / 0x1000000;
@@ -96,6 +113,9 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  * jump crests, and progressive climbs parameterized cleanly by active world seed.
  */
 export function terrainHeightAt(x: number): number {
+  if (activeCustomTrack) {
+    return sampleCompiledTrackHeight(activeCustomTrack, x);
+  }
   if (x <= -10) {
     return Math.abs(x + 10) * 0.28;
   }
@@ -131,6 +151,9 @@ export function terrainHeightAt(x: number): number {
 }
 
 export function terrainSlopeAt(x: number): number {
+  if (activeCustomTrack) {
+    return sampleCompiledTrackSlope(activeCustomTrack, x);
+  }
   const eps = 0.2;
   return (terrainHeightAt(x + eps) - terrainHeightAt(x - eps)) / (2 * eps);
 }
@@ -171,7 +194,61 @@ export function generateChunkCollectibles(
   if (chunkIndex < 0) return items;
 
   const startX = chunkIndex * CHUNK_WIDTH;
+  const endX = startX + CHUNK_WIDTH;
   const baseId = chunkIndex * 100;
+
+  if (activeCustomTrack) {
+    const objs = activeCustomTrack.blueprint.objects;
+    const baseSurfaceY = (wx: number): number => {
+      // Elevate pickups sitting above carved bridge ravines up to deck height
+      for (let i = 0; i < objs.length; i++) {
+        const o = objs[i];
+        if (o.kind !== 'suspension-bridge' && o.kind !== 'collapsing-bridge') continue;
+        const span = o.spanM ?? 26;
+        if (wx >= o.x && wx <= o.x + span) {
+          const u = (wx - o.x) / Math.max(0.1, span);
+          const y0 = sampleCompiledTrackHeight(activeCustomTrack!, o.x) + 0.04;
+          const y1 = sampleCompiledTrackHeight(activeCustomTrack!, o.x + span) + 0.04;
+          return y0 + (y1 - y0) * u + Math.sin(u * Math.PI) * 0.65;
+        }
+      }
+      return sampleCompiledTrackHeight(activeCustomTrack!, wx);
+    };
+
+    let localSeq = 0;
+    for (let i = 0; i < objs.length; i++) {
+      const o = objs[i];
+      if (o.x < startX || o.x >= endX) continue;
+      if (o.kind === 'fuel-canister') {
+        items.push({
+          id: baseId + 80 + (localSeq++),
+          type: 'fuel',
+          x: o.x,
+          y: baseSurfaceY(o.x) + 1.05,
+          collected: false,
+        });
+      } else if (o.kind === 'coin-arc') {
+        const count = Math.max(5, Math.min(10, Math.round(o.coinCount ?? 7)));
+        const arcH = Math.max(0.8, Math.min(4.0, o.arcHeightM ?? 1.8));
+        const half = (count - 1) * 0.5;
+        for (let c = 0; c < count; c++) {
+          const offsetIdx = c - half;
+          const ix = o.x + offsetIdx * 2.1;
+          const norm = half > 0 ? offsetIdx / half : 0;
+          const par = Math.max(0, 1 - norm * norm);
+          items.push({
+            id: baseId + (localSeq++) + 1,
+            type: 'coin',
+            x: ix,
+            y: baseSurfaceY(ix) + 0.85 + arcH * par,
+            collected: false,
+          });
+        }
+      }
+    }
+    return items;
+  }
+
   const rng = createMulberry32(mixSeed(activeSeedUint, chunkIndex, 17));
 
   // Place 2 coin arcs per chunk (skip very early spawn x < 18)

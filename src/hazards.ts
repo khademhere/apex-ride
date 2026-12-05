@@ -14,6 +14,7 @@ import {
 import {
   CHUNK_WIDTH,
   createMulberry32,
+  getActiveCustomTrack,
   getActiveTerrainSeedUint,
   mixSeed,
   roadSurfaceY,
@@ -24,7 +25,10 @@ import {
   BridgeSpan,
   PROP_CHUNK_WIDTH,
   evaluateBridgeDeckAt,
+  evaluateCustomRampAt,
   getBridgeSpanForChunk,
+  getCustomBridgeSpans,
+  getCustomRampSpans,
 } from './props';
 import { PhysicsEnvModifiers, VehiclePhysics } from './physics';
 import { disposeHierarchy } from './diagnostics';
@@ -95,7 +99,16 @@ export function isCollapsingBridgeChunk(
   seedUint: number = getActiveTerrainSeedUint(),
   intensity: HazardIntensity = 'standard'
 ): boolean {
-  if (intensity === 'off' || chunkIndex < 13) return false;
+  if (intensity === 'off') return false;
+  const custom = getActiveCustomTrack();
+  if (custom) {
+    const startX = chunkIndex * PROP_CHUNK_WIDTH;
+    const endX = startX + PROP_CHUNK_WIDTH;
+    return custom.blueprint.objects.some(
+      (o) => o.kind === 'collapsing-bridge' && o.x >= startX && o.x < endX
+    );
+  }
+  if (chunkIndex < 13) return false;
   const span = getBridgeSpanForChunk(chunkIndex, seedUint);
   if (!span) return false;
   const rng = createMulberry32(mixSeed(seedUint, chunkIndex, 0x627263));
@@ -137,6 +150,24 @@ export function getRockslideZoneForChunk(
   seedUint: number = getActiveTerrainSeedUint(),
   intensity: HazardIntensity = 'standard'
 ): RockslideZoneDef | null {
+  if (intensity === 'off') return null;
+  const custom = getActiveCustomTrack();
+  if (custom) {
+    const startX = chunkIndex * CHUNK_WIDTH;
+    const endX = startX + CHUNK_WIDTH;
+    const found = custom.blueprint.objects.find(
+      (o) => o.kind === 'hazard-boulder' && o.x >= startX && o.x < endX
+    );
+    if (!found) return null;
+    const slopeX = found.x;
+    return {
+      zoneId: chunkIndex,
+      triggerX: slopeX - 55,
+      slopeX,
+      slopeY: terrainHeightAt(slopeX),
+      spawnCount: intensity === 'extreme' ? 3 : 2,
+    };
+  }
   if (!shouldChunkHaveRockslide(chunkIndex, biomeId, seedUint, intensity)) {
     return null;
   }
@@ -165,7 +196,25 @@ export function getGeyserVentForChunk(
   seedUint: number = getActiveTerrainSeedUint(),
   intensity: HazardIntensity = 'standard'
 ): GeyserVentState | null {
-  if (intensity === 'off' || biomeId !== 'volcanic') return null;
+  if (intensity === 'off') return null;
+  const custom = getActiveCustomTrack();
+  if (custom) {
+    const startX = chunkIndex * CHUNK_WIDTH;
+    const endX = startX + CHUNK_WIDTH;
+    const found = custom.blueprint.objects.find(
+      (o) => o.kind === 'hazard-geyser' && o.x >= startX && o.x < endX
+    );
+    if (!found) return null;
+    return {
+      id: chunkIndex,
+      x: found.x,
+      y: terrainHeightAt(found.x),
+      phase: 'dormant',
+      phaseTimer: 1.5,
+      intensity: 0,
+    };
+  }
+  if (biomeId !== 'volcanic') return null;
   const startX = chunkIndex * CHUNK_WIDTH;
   if (startX < 240) return null;
 
@@ -225,7 +274,23 @@ export function getBlackIceZonesForChunk(
   seedUint: number = getActiveTerrainSeedUint(),
   intensity: HazardIntensity = 'standard'
 ): BlackIceZone[] {
-  if (intensity === 'off' || biomeId !== 'aurora') return [];
+  if (intensity === 'off') return [];
+  const custom = getActiveCustomTrack();
+  if (custom) {
+    const startChunkX = chunkIndex * CHUNK_WIDTH;
+    const endChunkX = startChunkX + CHUNK_WIDTH;
+    const zones: BlackIceZone[] = [];
+    let seq = 0;
+    for (const o of custom.blueprint.objects) {
+      if (o.kind !== 'hazard-black-ice') continue;
+      if (o.x >= startChunkX && o.x < endChunkX) {
+        const w = Math.max(20, Math.min(40, o.zoneWidthM ?? 28));
+        zones.push({ id: chunkIndex * 10 + seq++, startX: o.x, endX: o.x + w });
+      }
+    }
+    return zones;
+  }
+  if (biomeId !== 'aurora') return [];
   const startChunkX = chunkIndex * CHUNK_WIDTH;
   if (startChunkX < 192) return [];
 
@@ -681,21 +746,48 @@ export class HazardManager {
     const minChunk = curChunk - 1;
     const maxChunk = curChunk + 3;
 
-    // Collapsing bridges
-    for (const [idx, br] of this.collapsingBridges.entries()) {
-      if (idx < minChunk || idx > maxChunk) {
-        this.bridgeGroup.remove(br.group);
-        disposeHierarchy(br.group);
-        this.collapsingBridges.delete(idx);
-      }
-    }
-    for (let idx = minChunk; idx <= maxChunk; idx++) {
-      if (!this.collapsingBridges.has(idx) && isCollapsingBridgeChunk(idx, seedUint, this.config.intensity)) {
-        const span = getBridgeSpanForChunk(idx, seedUint);
-        if (span) {
-          const inst = this.buildCollapsingBridgeVisual(idx, span);
-          this.collapsingBridges.set(idx, inst);
+    // Collapsing bridges (supports multiple custom bridges per chunk cleanly)
+    const customTrack = getActiveCustomTrack();
+    if (customTrack) {
+      const minX = minChunk * PROP_CHUNK_WIDTH;
+      const maxX = (maxChunk + 1) * PROP_CHUNK_WIDTH;
+      const customSpans = getCustomBridgeSpans();
+      const wantedKeys = new Set<number>();
+      for (let i = 0; i < customSpans.length; i++) {
+        const s = customSpans[i];
+        if (!s.collapsing) continue;
+        if (s.endX < minX || s.startX > maxX) continue;
+        const key = 100000 + i;
+        wantedKeys.add(key);
+        if (!this.collapsingBridges.has(key) && this.config.intensity !== 'off') {
+          const inst = this.buildCollapsingBridgeVisual(key, s);
+          this.collapsingBridges.set(key, inst);
           this.bridgeGroup.add(inst.group);
+        }
+      }
+      for (const [key, br] of this.collapsingBridges.entries()) {
+        if (!wantedKeys.has(key)) {
+          this.bridgeGroup.remove(br.group);
+          disposeHierarchy(br.group);
+          this.collapsingBridges.delete(key);
+        }
+      }
+    } else {
+      for (const [idx, br] of this.collapsingBridges.entries()) {
+        if (idx < minChunk || idx > maxChunk || idx >= 100000) {
+          this.bridgeGroup.remove(br.group);
+          disposeHierarchy(br.group);
+          this.collapsingBridges.delete(idx);
+        }
+      }
+      for (let idx = minChunk; idx <= maxChunk; idx++) {
+        if (!this.collapsingBridges.has(idx) && isCollapsingBridgeChunk(idx, seedUint, this.config.intensity)) {
+          const span = getBridgeSpanForChunk(idx, seedUint);
+          if (span) {
+            const inst = this.buildCollapsingBridgeVisual(idx, span);
+            this.collapsingBridges.set(idx, inst);
+            this.bridgeGroup.add(inst.group);
+          }
         }
       }
     }
@@ -777,7 +869,11 @@ export class HazardManager {
   }
 
   public isPointOnBlackIce(x: number): boolean {
-    if (this.suspended || this.config.intensity === 'off' || this.biomeId !== 'aurora') {
+    if (
+      this.suspended ||
+      this.config.intensity === 'off' ||
+      (this.biomeId !== 'aurora' && this.iceVisuals.size === 0)
+    ) {
       return false;
     }
     const cIdx = Math.floor(x / CHUNK_WIDTH);
@@ -797,10 +893,57 @@ export class HazardManager {
     return false;
   }
 
+  private evaluateCustomStaticSurface(
+    x: number
+  ): { onBridge: boolean; deckY: number; slope: number; collapsed: boolean } | null {
+    const spans = getCustomBridgeSpans();
+    for (let i = 0; i < spans.length; i++) {
+      const s = spans[i];
+      if (x >= s.startX && x <= s.endX) {
+        const base = evaluateBridgeDeckAt(s, x);
+        this.bridgeEvalOut.onBridge = true;
+        this.bridgeEvalOut.deckY = base.deckY;
+        this.bridgeEvalOut.slope = base.slope;
+        this.bridgeEvalOut.collapsed = false;
+        return this.bridgeEvalOut;
+      }
+    }
+    const ramps = getCustomRampSpans();
+    for (let i = 0; i < ramps.length; i++) {
+      const r = ramps[i];
+      if (x >= r.startX && x <= r.endX) {
+        const ev = evaluateCustomRampAt(r, x);
+        this.bridgeEvalOut.onBridge = true;
+        this.bridgeEvalOut.deckY = ev.deckY;
+        this.bridgeEvalOut.slope = ev.slope;
+        this.bridgeEvalOut.collapsed = false;
+        return this.bridgeEvalOut;
+      }
+    }
+    return null;
+  }
+
   private evaluateBridgeSurfaceForChunk(
     chunkIdx: number,
     x: number
   ): { onBridge: boolean; deckY: number; slope: number; collapsed: boolean } | null {
+    if (getActiveCustomTrack()) {
+      for (const inst of this.collapsingBridges.values()) {
+        if (x < inst.span.startX || x > inst.span.endX) continue;
+        const len = Math.max(0.1, inst.span.endX - inst.span.startX);
+        const u = Math.max(0, Math.min(1, (x - inst.span.startX) / len));
+        const pIdx = Math.min(inst.planks.length - 1, Math.max(0, Math.floor(u * inst.planks.length)));
+        const plank = inst.planks[pIdx];
+        const base = evaluateBridgeDeckAt(inst.span, x);
+        this.bridgeEvalOut.onBridge = true;
+        this.bridgeEvalOut.deckY = base.deckY;
+        this.bridgeEvalOut.slope = base.slope;
+        this.bridgeEvalOut.collapsed = plank.detached;
+        return this.bridgeEvalOut;
+      }
+      return this.evaluateCustomStaticSurface(x);
+    }
+
     const inst = this.collapsingBridges.get(chunkIdx);
     if (!inst) return null;
     if (x < inst.span.startX || x > inst.span.endX) return null;
@@ -819,6 +962,7 @@ export class HazardManager {
 
   public getEnvModifiersForCar(carIndex: number, phys: VehiclePhysics): PhysicsEnvModifiers {
     const windVx = this.currentWindDirection * this.currentWindSpeedMs;
+    const hasCustom = Boolean(getActiveCustomTrack());
     if (this.suspended || this.config.intensity === 'off') {
       return {
         windVx,
@@ -826,6 +970,9 @@ export class HazardManager {
         localGripMult: 1.0,
         externalAccelY: 0,
         externalPitchTorque: 0,
+        evaluateBridgeSurface: hasCustom
+          ? (wx: number) => this.evaluateCustomStaticSurface(wx)
+          : undefined,
       };
     }
 
@@ -833,8 +980,8 @@ export class HazardManager {
     let externalAccelY = 0;
     let externalPitchTorque = 0;
 
-    // Check active Volcanic geyser updrafts
-    if (this.biomeId === 'volcanic') {
+    // Check active thermal geyser updrafts (Volcanic biome or custom-placed geysers)
+    if (this.biomeId === 'volcanic' || this.geyserVisuals.size > 0) {
       const cIdx = Math.floor(phys.x / CHUNK_WIDTH);
       for (let idx = cIdx - 1; idx <= cIdx + 1; idx++) {
         const gv = this.geyserVisuals.get(idx);
@@ -918,7 +1065,7 @@ export class HazardManager {
     }
 
     // Black ice on or ahead within 30m
-    if (this.biomeId === 'aurora') {
+    if (this.biomeId === 'aurora' || this.iceVisuals.size > 0) {
       if (this.isPointOnBlackIce(phys.x)) {
         empty.onBlackIce = true;
         empty.blackIceAheadDist = 0;
@@ -938,7 +1085,7 @@ export class HazardManager {
     }
 
     // Geyser ahead within 35m
-    if (this.biomeId === 'volcanic') {
+    if (this.biomeId === 'volcanic' || this.geyserVisuals.size > 0) {
       let bestGD = Infinity;
       let bestPhase: GeyserVentState['phase'] | null = null;
       for (const gv of this.geyserVisuals.values()) {
@@ -1220,8 +1367,8 @@ export class HazardManager {
       }
     }
 
-    // 4. Simulate Volcanic Thermal Geysers + track per-pass updraft time cap (0.6s)
-    if (this.biomeId === 'volcanic') {
+    // 4. Simulate Thermal Geysers + track per-pass updraft time cap (0.6s)
+    if (this.biomeId === 'volcanic' || this.geyserVisuals.size > 0) {
       for (const gv of this.geyserVisuals.values()) {
         const prevPhase = gv.vent.phase;
         const evalRes = evaluateGeyserPhaseAtTime(
@@ -1277,8 +1424,8 @@ export class HazardManager {
       }
     }
 
-    // 5. Aurora Black-Ice wheel frost spray
-    if (this.biomeId === 'aurora' && this.isPointOnBlackIce(playerCar.physics.x)) {
+    // 5. Black-Ice wheel frost spray
+    if ((this.biomeId === 'aurora' || this.iceVisuals.size > 0) && this.isPointOnBlackIce(playerCar.physics.x)) {
       if (playerCar.physics.groundedWheelCount > 0 && Math.abs(playerCar.physics.vx) > 2.5) {
         onOut.iceSlipActive = true;
         if (!onOut.activeHazardTag) onOut.activeHazardTag = 'BLACK ICE';
