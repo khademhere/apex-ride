@@ -12,6 +12,7 @@ export const DEFAULT_USER_PREFS: UserAppPrefs = {
   skipIntroScreen: false,
   showGpuMemory: false,
   aiPersonality: 'stunt-showman',
+  damageModel: 'arcade',
 };
 
 export function sanitizeAiPersonality(raw: unknown): AiPersonalityId {
@@ -31,6 +32,7 @@ export function sanitizeUserPrefs(raw: unknown): UserAppPrefs {
     skipIntroScreen: typeof obj.skipIntroScreen === 'boolean' ? obj.skipIntroScreen : false,
     showGpuMemory: typeof obj.showGpuMemory === 'boolean' ? obj.showGpuMemory : false,
     aiPersonality: sanitizeAiPersonality(obj.aiPersonality),
+    damageModel: obj.damageModel === 'simulation' ? 'simulation' : 'arcade',
   };
 }
 
@@ -151,6 +153,8 @@ export type KeybindAction =
   | 'restart'
   | 'controls'
   | 'track-editor'
+  | 'dyno-tune'
+  | 'field-repair'
   | 'escape';
 
 /**
@@ -180,6 +184,8 @@ export function resolveDrivingKeyAction(
   if (code === 'KeyM') return 'mute';
   if (code === 'KeyR') return 'restart';
   if (code === 'KeyB') return 'track-editor';
+  if (code === 'KeyU') return 'dyno-tune';
+  if (code === 'KeyF') return 'field-repair';
   return null;
 }
 

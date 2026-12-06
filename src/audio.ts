@@ -760,6 +760,84 @@ export class ProceduralAudioEngine {
     src.stop(start + 1.48);
   }
 
+  public playPitStopWrench(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || !this.noiseBuf || this.muted) return;
+    const now = this.ctx.currentTime;
+    // Two crisp pneumatic impact-gun zips + hydraulic release hiss
+    for (let burst = 0; burst < 2; burst++) {
+      const t0 = now + burst * 0.14;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(520 + burst * 120, t0);
+      osc.frequency.exponentialRampToValueAtTime(980 + burst * 140, t0 + 0.08);
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1400, t0);
+      bp.Q.setValueAtTime(2.5, t0);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.16, t0 + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.095);
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.105);
+    }
+    const hiss = this.ctx.createBufferSource();
+    hiss.buffer = this.noiseBuf;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(2200, now + 0.24);
+    const hg = this.ctx.createGain();
+    hg.gain.setValueAtTime(0.001, now + 0.24);
+    hg.gain.linearRampToValueAtTime(0.11, now + 0.27);
+    hg.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+    hiss.connect(hp);
+    hp.connect(hg);
+    hg.connect(this.sfxGain);
+    hiss.start(now + 0.24);
+    hiss.stop(now + 0.54);
+  }
+
+  public playDamageCrunch(severity = 0.6): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || !this.noiseBuf || this.muted) return;
+    const s = Math.max(0.15, Math.min(1, severity));
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(420 + s * 360, now);
+    bp.Q.setValueAtTime(1.8, now);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.22 * s, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18 + s * 0.1);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.3);
+  }
+
+  public playEngineSputter(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(135, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.14);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.12, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.18);
+  }
+
   public dispose(): void {
     if (this.ctx) {
       void this.ctx.close();

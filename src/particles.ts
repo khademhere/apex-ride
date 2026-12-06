@@ -269,6 +269,79 @@ export class ParticleSystem {
     if (this.glowMesh.instanceColor) this.glowMesh.instanceColor.needsUpdate = true;
   }
 
+  public spawnDamageSmoke(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    intensity: number
+  ): void {
+    const count = intensity > 0.65 ? 2 : 1;
+    for (let i = 0; i < count; i++) {
+      const slot = this.dustPool[this.dustCursor];
+      this.dustCursor = (this.dustCursor + 1) % MAX_DUST;
+      if (!slot.active) this.activeDustCount++;
+      slot.active = true;
+      slot.x = x + (Math.random() - 0.5) * 0.35;
+      slot.y = y + 0.1 + Math.random() * 0.2;
+      slot.z = z + (Math.random() - 0.5) * 0.35;
+      slot.vx = vx * 0.35 + (Math.random() - 0.5) * 1.1;
+      slot.vy = 2.0 + Math.random() * 2.1 * (0.6 + intensity);
+      slot.vz = (Math.random() - 0.5) * 0.8;
+      slot.age = 0;
+      slot.life = 0.55 + Math.random() * 0.45;
+      slot.scale0 = 0.55 + intensity * 0.65;
+      slot.scale1 = 1.9 + intensity * 1.6;
+    }
+    // Occasional hot ember spark when engine is critically damaged
+    if (intensity > 0.72 && Math.random() < 0.32) {
+      const gSlot = this.glowPool[this.glowCursor];
+      const gIdx = this.glowCursor;
+      this.glowCursor = (this.glowCursor + 1) % MAX_GLOW;
+      if (!gSlot.active) this.activeGlowCount++;
+      gSlot.active = true;
+      gSlot.x = x + (Math.random() - 0.5) * 0.3;
+      gSlot.y = y + 0.15;
+      gSlot.z = z + (Math.random() - 0.5) * 0.3;
+      gSlot.vx = vx * 0.25 + (Math.random() - 0.5) * 3.5;
+      gSlot.vy = 2.4 + Math.random() * 3.0;
+      gSlot.vz = (Math.random() - 0.5) * 2.5;
+      gSlot.age = 0;
+      gSlot.life = 0.24 + Math.random() * 0.16;
+      gSlot.scale0 = 0.65;
+      gSlot.scale1 = 0.08;
+      _col.setRGB(1.0, 0.42, 0.08);
+      this.glowMesh.setColorAt(gIdx, _col);
+      if (this.glowMesh.instanceColor) this.glowMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  public spawnPitStopBurst(x: number, y: number, z = 0): void {
+    const count = 24;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2;
+      const slot = this.glowPool[this.glowCursor];
+      const idx = this.glowCursor;
+      this.glowCursor = (this.glowCursor + 1) % MAX_GLOW;
+      if (!slot.active) this.activeGlowCount++;
+      slot.active = true;
+      slot.x = x + Math.cos(ang) * 1.35;
+      slot.y = y + 0.35 + Math.random() * 0.65;
+      slot.z = z + Math.sin(ang) * 1.25;
+      slot.vx = Math.cos(ang) * (2.8 + Math.random() * 2.1);
+      slot.vy = 1.8 + Math.random() * 2.8;
+      slot.vz = Math.sin(ang) * (2.4 + Math.random() * 1.6);
+      slot.age = 0;
+      slot.life = 0.42 + Math.random() * 0.26;
+      slot.scale0 = 1.25;
+      slot.scale1 = 0.1;
+      // Crisp emerald + white compressed-air repair burst
+      _col.setRGB(0.18, 0.96, 0.68).lerp(new THREE.Color(1, 1, 1), Math.random() * 0.5);
+      this.glowMesh.setColorAt(idx, _col);
+    }
+    if (this.glowMesh.instanceColor) this.glowMesh.instanceColor.needsUpdate = true;
+  }
+
   public update(dt: number, cameraX: number, cameraY: number): void {
     this.activeCamX = cameraX;
     let dustActive = 0;

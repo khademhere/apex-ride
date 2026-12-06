@@ -2,6 +2,7 @@ import {
   BenchmarkRecommendation,
   BenchmarkReport,
   BiomeId,
+  DamageModelId,
   GameModeId,
   GraphicsPreset,
   HazardConfig,
@@ -159,6 +160,7 @@ export interface BenchmarkSnapshotState {
   hazardConfig: HazardConfig;
   cameraMode: 'action' | 'chase' | 'side' | 'director';
   autoplay: boolean;
+  damageModel?: DamageModelId;
 }
 
 export interface BenchmarkCallbacks {

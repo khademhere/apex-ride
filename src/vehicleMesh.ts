@@ -1365,11 +1365,13 @@ export class VehicleRig {
   public sync(
     physics: VehiclePhysics,
     alpha: number,
-    brakeInput: number
+    brakeInput: number,
+    previewLiftOffsetM = 0,
+    previewPitchRad = 0
   ): void {
     const cx = physics.prevX + (physics.x - physics.prevX) * alpha;
-    const cy = physics.prevY + (physics.y - physics.prevY) * alpha;
-    const cAngle = physics.prevAngle + (physics.angle - physics.prevAngle) * alpha;
+    const cy = physics.prevY + (physics.y - physics.prevY) * alpha + previewLiftOffsetM;
+    const cAngle = physics.prevAngle + (physics.angle - physics.prevAngle) * alpha + previewPitchRad;
     const lz = this.laneZ;
 
     this.chassisGroup.position.set(cx, cy, lz);
@@ -1478,7 +1480,8 @@ export class VehicleRig {
     wheelOffsets: readonly number[],
     wheelSpins: readonly number[],
     brakeInput: number,
-    contactShadowVisible = true
+    contactShadowVisible = true,
+    rideHeightScale = 1.0
   ): void {
     const lz = this.laneZ;
     this.chassisGroup.position.set(cx, cy, lz);
@@ -1530,8 +1533,9 @@ export class VehicleRig {
       const spin = wheelSpins[i] ?? wheelSpins[0] ?? 0;
       const mountWX = cx + wSpec.localX * cosA - wSpec.localY * sinA;
       const mountWY = cy + wSpec.localX * sinA + wSpec.localY * cosA;
-      const hubX = mountWX - upX * (wSpec.restLength - comp);
-      const hubY = mountWY - upY * (wSpec.restLength - comp);
+      const effRest = wSpec.restLength * rideHeightScale;
+      const hubX = mountWX - upX * (effRest - comp);
+      const hubY = mountWY - upY * (effRest - comp);
 
       pair.hubGroupLeft.position.set(hubX, hubY, lz + trackHalf);
       pair.hubGroupRight.position.set(hubX, hubY, lz - trackHalf);

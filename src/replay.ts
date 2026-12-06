@@ -6,6 +6,10 @@ import {
   ReplayRivalSnapshot,
 } from './types';
 import { normalizeShortestAngleDelta } from './ghost';
+import {
+  ReplayDamageSnapshot,
+  createEmptyReplayDamageSnapshot,
+} from './damage';
 
 export const REPLAY_CAPACITY = 600; // 10.0 seconds at 60 Hz
 export const REPLAY_SAMPLE_HZ = 60;
@@ -73,6 +77,7 @@ export interface ReplayFrame {
   ghostBoost: boolean;
   rivals: [ReplayRivalSnapshot, ReplayRivalSnapshot, ReplayRivalSnapshot];
   hazards: ReplayHazardSnapshot;
+  damage: ReplayDamageSnapshot;
 }
 
 function createEmptyReplayFrame(): ReplayFrame {
@@ -109,6 +114,7 @@ function createEmptyReplayFrame(): ReplayFrame {
       createEmptyRivalSnapshot(),
     ],
     hazards: createEmptyHazardSnapshot(),
+    damage: createEmptyReplayDamageSnapshot(),
   };
 }
 
@@ -277,6 +283,14 @@ export class ReplayRingBuffer {
         bo.radius = alpha < 0.5 ? ba.radius : bb.radius;
       }
     }
+    if (out.damage && a.damage && b.damage) {
+      out.damage.engine = lerp(a.damage.engine, b.damage.engine);
+      out.damage.suspension = lerp(a.damage.suspension, b.damage.suspension);
+      out.damage.tires = lerp(a.damage.tires, b.damage.tires);
+      out.damage.chassis = lerp(a.damage.chassis, b.damage.chassis);
+      out.damage.smokeIntensity = lerp(a.damage.smokeIntensity, b.damage.smokeIntensity);
+      out.damage.rideHeightScale = lerp(a.damage.rideHeightScale, b.damage.rideHeightScale);
+    }
     return true;
   }
 
@@ -346,6 +360,14 @@ export class ReplayRingBuffer {
         bd.rot = bs.rot;
         bd.radius = bs.radius;
       }
+    }
+    if (dst.damage && src.damage) {
+      dst.damage.engine = src.damage.engine;
+      dst.damage.suspension = src.damage.suspension;
+      dst.damage.tires = src.damage.tires;
+      dst.damage.chassis = src.damage.chassis;
+      dst.damage.smokeIntensity = src.damage.smokeIntensity;
+      dst.damage.rideHeightScale = src.damage.rideHeightScale;
     }
   }
 }

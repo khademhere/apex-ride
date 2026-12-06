@@ -209,6 +209,7 @@ export interface UserAppPrefs {
   skipIntroScreen: boolean;
   showGpuMemory: boolean;
   aiPersonality: AiPersonalityId;
+  damageModel?: DamageModelId;
 }
 
 export interface BenchmarkRecommendation {
@@ -552,6 +553,11 @@ export interface TelemetrySnapshot {
   trackEditorOpen?: boolean;
   activeCustomTrackName?: string | null;
   activeCustomTrackGoalX?: number | null;
+  // Prompt 14 additions
+  damageModel?: DamageModelId;
+  damageState?: VehicleDamageSnapshot;
+  activeTunePreset?: TunePresetId;
+  activeFieldRepairCost?: number;
 }
 
 export type WearKind = 'mud' | 'ash' | 'canyon-dust' | 'frost';
@@ -1290,5 +1296,78 @@ export interface CompiledCustomTrack {
   heightLut: Float32Array;
   slopeLut: Float32Array;
   ravineCarves: Array<{ startX: number; endX: number; depthM: number }>;
+}
+
+// Prompt 14 — Pro Suspension & Drivetrain Dyno Tuning + Mechanical Damage contracts
+export type DamageModelId = 'arcade' | 'simulation';
+
+export type TunePresetId =
+  | 'stock'
+  | 'hill-climber'
+  | 'big-air-stunt'
+  | 'high-speed-baja'
+  | 'custom';
+
+export interface VehicleProTune {
+  springStiffness: number; // normalized [-1.0, +1.0], 0 = stock (maps to k mult 0.65x – 1.45x)
+  damperStrength: number;  // normalized [-1.0, +1.0], 0 = stock (maps to c mult 0.60x – 1.50x)
+  rideHeight: number;      // normalized [-1.0, +1.0], 0 = stock (maps to travel/rest -25% – +30%)
+  finalDrive: number;      // normalized [-1.0, +1.0], 0 = stock (maps to ratio 0.75x – 1.30x)
+  tirePressure: number;    // normalized [-1.0, +1.0], 0 = stock (maps to pressure 0.75x – 1.25x)
+  cogBias: number;         // normalized [-1.0, +1.0], 0 = stock (maps to -0.35m Rear – +0.35m Front)
+  presetId: TunePresetId;
+}
+
+export interface ResolvedTuneMultipliers {
+  springMult: number;      // 0.65 – 1.45
+  damperMult: number;      // 0.60 – 1.50
+  rideHeightMult: number;  // 0.75 – 1.30
+  finalDriveRatio: number; // 0.75 – 1.30
+  torqueMult: number;      // derived from finalDriveRatio
+  maxSpeedMult: number;    // derived inversely from finalDriveRatio
+  pressureMult: number;    // 0.75 – 1.25
+  tireGripMult: number;    // derived from tirePressure
+  rollingDragMult: number; // derived from tirePressure
+  bumpAbsorbMult: number;  // landing damage mitigation from spring/damper/pressure balance
+  cogOffsetX: number;      // -0.35m (Rear) to +0.35m (Front)
+}
+
+export type DamageSubsystemId = 'engine' | 'suspension' | 'tires' | 'chassis';
+
+export interface VehicleDamageSnapshot {
+  model: DamageModelId;
+  engine: number;          // 0..100
+  suspension: number;      // 0..100
+  tires: number;           // 0..100
+  chassis: number;         // 0..100
+  overall: number;         // weighted 0..100
+  lastHitSubsystem: DamageSubsystemId | null;
+  lastHitTimer: number;    // seconds remaining for impact pulse highlight
+  pitStopFlashTimer: number; // seconds remaining for pit-stop repair glow
+  totalRepairs: number;
+  smokeIntensity: number;  // 0..1 hood/engine smoke intensity
+  sputtering: boolean;
+  limpActive: boolean;
+}
+
+export interface DamagePhysicsModifiers {
+  torqueMult: number;
+  maxSpeedMult: number;
+  fuelBurnMult: number;
+  springMult: number;
+  damperMult: number;
+  rideHeightMult: number;
+  gripMult: number;
+  chassisBleedMult: number;
+  sputterDrop: number;     // 0..0.38 momentary torque cut when critically damaged
+}
+
+export interface AutoplayDamageContext {
+  simulationActive: boolean;
+  engine: number;
+  suspension: number;
+  tires: number;
+  chassis: number;
+  overall: number;
 }
 

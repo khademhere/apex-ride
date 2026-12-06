@@ -51,7 +51,27 @@ import {
   evaluateCustomRampAt,
   getBridgeSpanForChunk,
 } from './props';
-import { VehicleId } from './types';
+import { VEHICLES, VEHICLE_ORDER, VehicleId } from './types';
+import {
+  DEFAULT_PRO_TUNE,
+  NEUTRAL_TUNE_MULTIPLIERS,
+  PRO_TUNES_STORAGE_KEY,
+  TUNE_PRESETS,
+  TuneStore,
+  computeDynoMetrics,
+  decodeTuneCode,
+  detectMatchingPresetId,
+  encodeTuneCode,
+  evaluateDropTestDisplacement,
+  getPresetTune,
+  resolveProTuneMultipliers,
+  sanitizeProTune,
+} from './tuningDyno';
+import {
+  NEUTRAL_DAMAGE_MODIFIERS,
+  VehicleDamageModel,
+  sanitizeDamageModel,
+} from './damage';
 import { createDefaultPostFxConfig, stepChromaticImpulse } from './postfx';
 import { WearSimulator } from './vehicleWear';
 import { ComboEngine } from './combos';
@@ -1675,3 +1695,283 @@ test('Prompt 13: all 3 built-in showcase tracks pass deterministic Autoplay stre
     assert.ok(res.trace.length > 10, `Showcase "${track.name}" should emit velocity trace points`);
   }
 });
+
+// ==================== PROMPT 14: PRO DYNO TUNING & SIMULATION DAMAGE ====================
+
+test('Prompt 14: stock Pro Tune resolves to exact 1.0/0.0 identity and slider bounds map precisely', () => {
+  const neutral = resolveProTuneMultipliers(DEFAULT_PRO_TUNE);
+  assert.deepEqual(neutral, NEUTRAL_TUNE_MULTIPLIERS);
+
+  const minTune = sanitizeProTune({
+    springStiffness: -5,
+    damperStrength: -1,
+    rideHeight: -1,
+    finalDrive: -1,
+    tirePressure: -1,
+    cogBias: -1,
+  });
+  const minM = resolveProTuneMultipliers(minTune);
+  assert.ok(Math.abs(minM.springMult - 0.65) < 1e-6);
+  assert.ok(Math.abs(minM.damperMult - 0.6) < 1e-6);
+  assert.ok(Math.abs(minM.rideHeightMult - 0.75) < 1e-6);
+  assert.ok(Math.abs(minM.finalDriveRatio - 0.75) < 1e-6);
+  assert.ok(Math.abs(minM.pressureMult - 0.75) < 1e-6);
+  assert.ok(Math.abs(minM.cogOffsetX - -0.35) < 1e-6);
+  assert.ok(minM.tireGripMult > 1.1, 'Low tire pressure boosts off-road grip');
+  assert.ok(minM.rollingDragMult > 1.2, 'Low tire pressure raises rolling drag');
+  assert.ok(minM.maxSpeedMult > 1.15 && minM.torqueMult < 0.8, 'Tall final drive raises top speed & lowers torque');
+
+  const maxTune = sanitizeProTune({
+    springStiffness: 99,
+    damperStrength: 1,
+    rideHeight: 1,
+    finalDrive: 1,
+    tirePressure: 1,
+    cogBias: 1,
+  });
+  const maxM = resolveProTuneMultipliers(maxTune);
+  assert.ok(Math.abs(maxM.springMult - 1.45) < 1e-6);
+  assert.ok(Math.abs(maxM.damperMult - 1.5) < 1e-6);
+  assert.ok(Math.abs(maxM.rideHeightMult - 1.3) < 1e-6);
+  assert.ok(Math.abs(maxM.finalDriveRatio - 1.3) < 1e-6);
+  assert.ok(Math.abs(maxM.pressureMult - 1.25) < 1e-6);
+  assert.ok(Math.abs(maxM.cogOffsetX - 0.35) < 1e-6);
+  assert.ok(maxM.tireGripMult < 0.95, 'High tire pressure slightly reduces bite');
+  assert.ok(maxM.rollingDragMult < 0.9, 'High tire pressure lowers rolling drag');
+  assert.ok(maxM.torqueMult > 1.25 && maxM.maxSpeedMult < 0.9, 'Short final drive raises torque & lowers top speed');
+
+  // Corrupt input falls back safely to Stock
+  assert.deepEqual(sanitizeProTune(null), DEFAULT_PRO_TUNE);
+  assert.deepEqual(sanitizeProTune({ springStiffness: Number.NaN, cogBias: 'bad' }), DEFAULT_PRO_TUNE);
+
+  // Preset detection
+  for (const p of TUNE_PRESETS) {
+    assert.equal(detectMatchingPresetId(p.tune), p.id);
+  }
+  assert.equal(
+    detectMatchingPresetId({ ...DEFAULT_PRO_TUNE, springStiffness: 0.33 }),
+    'custom'
+  );
+});
+
+test('Prompt 14: TUNE1 share codec round-trips all vehicles/presets and rejects corrupted codes', () => {
+  for (const vid of VEHICLE_ORDER) {
+    for (const preset of TUNE_PRESETS) {
+      const code = encodeTuneCode(vid, preset.tune);
+      assert.ok(code.startsWith('TUNE1-'), `Code should start with TUNE1-: ${code}`);
+      const decoded = decodeTuneCode(code);
+      assert.equal(decoded.ok, true, `Failed decoding ${code}`);
+      if (decoded.ok) {
+        assert.equal(decoded.vehicleId, vid);
+        assert.equal(decoded.tune.presetId, preset.id);
+        assert.ok(Math.abs(decoded.tune.springStiffness - preset.tune.springStiffness) <= 0.011);
+        assert.ok(Math.abs(decoded.tune.finalDrive - preset.tune.finalDrive) <= 0.011);
+        assert.ok(Math.abs(decoded.tune.cogBias - preset.tune.cogBias) <= 0.011);
+      }
+    }
+  }
+
+  // Corrupted prefix & checksum rejection
+  assert.equal(decodeTuneCode('TRACK1-abc').ok, false);
+  const valid = encodeTuneCode('baja-truck', getPresetTune('big-air-stunt'));
+  const tampered = valid.slice(0, -1) + (valid.endsWith('A') ? 'B' : 'A');
+  assert.equal(decodeTuneCode(tampered).ok, false, 'Checksum must reject altered byte');
+});
+
+test('Prompt 14: TuneStore persists per-vehicle setups and recovers safely from corrupt JSON', () => {
+  const mem = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+
+  const storeA = new TuneStore(mockStorage);
+  assert.deepEqual(storeA.getTune('baja-truck'), DEFAULT_PRO_TUNE);
+  storeA.setTune('baja-truck', getPresetTune('hill-climber'));
+  storeA.setTune('sand-rail', getPresetTune('high-speed-baja'));
+
+  const storeB = new TuneStore(mockStorage);
+  assert.equal(storeB.getTune('baja-truck').presetId, 'hill-climber');
+  assert.equal(storeB.getTune('sand-rail').presetId, 'high-speed-baja');
+  assert.equal(storeB.getTune('rally-buggy').presetId, 'stock');
+
+  storeB.resetVehicle('baja-truck');
+  assert.equal(storeB.getTune('baja-truck').presetId, 'stock');
+
+  // Corrupt JSON recovery
+  mem.set(PRO_TUNES_STORAGE_KEY, '{broken_json');
+  const storeC = new TuneStore(mockStorage);
+  assert.equal(storeC.getTune('sand-rail').presetId, 'stock');
+});
+
+test('Prompt 14: Dyno metrics, Drop-Test oscillation, and VehiclePhysics gearing trade-off', () => {
+  setActiveCustomTrack(null);
+  setActiveTerrainSeed(DEFAULT_SEED_CODE);
+
+  const up = computeUpgradeMultipliers({ engine: 2, suspension: 2, tires: 2, turbo: 1 });
+  const stockM = computeDynoMetrics(VEHICLES['baja-truck'], up, DEFAULT_PRO_TUNE);
+  const climbM = computeDynoMetrics(VEHICLES['baja-truck'], up, getPresetTune('hill-climber'));
+  const bajaM = computeDynoMetrics(VEHICLES['baja-truck'], up, getPresetTune('high-speed-baja'));
+  assert.ok(climbM.peakTorqueNm > stockM.peakTorqueNm, 'Hill Climber boosts wheel torque');
+  assert.ok(bajaM.topSpeedKmh > stockM.topSpeedKmh, 'High-Speed Baja boosts top speed');
+  assert.ok(climbM.topSpeedKmh < bajaM.topSpeedKmh);
+  assert.equal(stockM.curve.length, 29);
+
+  // Drop-test starts at 0, deflects downward, and damps back near 0
+  assert.equal(evaluateDropTestDisplacement(0, stockM.natFreqHz, stockM.dampingRatio), 0);
+  const peakDown = evaluateDropTestDisplacement(0.08, stockM.natFreqHz, stockM.dampingRatio, 0.24);
+  const settled = evaluateDropTestDisplacement(2.4, stockM.natFreqHz, stockM.dampingRatio, 0.24);
+  assert.ok(peakDown < -0.02, `Expected downward deflection on drop, got ${peakDown}`);
+  assert.ok(Math.abs(settled) < Math.abs(peakDown) * 0.15, 'Drop-test damps out smoothly');
+
+  // Bit-identical physics when stock tune & arcade damage
+  const baseCar = new VehiclePhysics('baja-truck');
+  const stockTunedCar = new VehiclePhysics('baja-truck');
+  stockTunedCar.setProTune(DEFAULT_PRO_TUNE);
+  stockTunedCar.setDamageModifiers(null);
+  for (let i = 0; i < 240; i++) {
+    baseCar.step({ throttle: 1, brake: 0, lean: 0 }, [], FIXED_DT);
+    stockTunedCar.step({ throttle: 1, brake: 0, lean: 0 }, [], FIXED_DT);
+  }
+  assert.equal(stockTunedCar.x, baseCar.x, 'Stock Pro Tune must stay bit-identical to baseline');
+  assert.equal(stockTunedCar.vx, baseCar.vx);
+
+  // Short vs Tall final drive ratio trade-off after settling on ground
+  const shortGear = new VehiclePhysics('armored-6x6');
+  const tallGear = new VehiclePhysics('armored-6x6');
+  shortGear.setProTune(sanitizeProTune({ ...DEFAULT_PRO_TUNE, finalDrive: 1.0 }));
+  tallGear.setProTune(sanitizeProTune({ ...DEFAULT_PRO_TUNE, finalDrive: -1.0 }));
+  for (let i = 0; i < 60; i++) {
+    shortGear.step({ throttle: 0, brake: 1, lean: 0 }, [], FIXED_DT);
+    tallGear.step({ throttle: 0, brake: 1, lean: 0 }, [], FIXED_DT);
+  }
+  for (let i = 0; i < 90; i++) {
+    shortGear.step({ throttle: 1, brake: 0, lean: 0 }, [], FIXED_DT);
+    tallGear.step({ throttle: 1, brake: 0, lean: 0 }, [], FIXED_DT);
+  }
+  assert.ok(
+    shortGear.vx > tallGear.vx,
+    `Short final drive should accelerate stronger from rest (short=${shortGear.vx.toFixed(2)}, tall=${tallGear.vx.toFixed(2)})`
+  );
+  // Over a long high-speed pull, tall gear reaches higher top speed
+  for (let i = 0; i < 720; i++) {
+    shortGear.step({ throttle: 1, brake: 0, lean: 0 }, [], FIXED_DT);
+    tallGear.step({ throttle: 1, brake: 0, lean: 0 }, [], FIXED_DT);
+  }
+  assert.ok(
+    tallGear.peakSpeedKmh > shortGear.peakSpeedKmh,
+    `Tall final drive should achieve higher peak speed (tall=${tallGear.peakSpeedKmh.toFixed(1)}, short=${shortGear.peakSpeedKmh.toFixed(1)})`
+  );
+});
+
+test('Prompt 14: VehicleDamageModel stays inert in Arcade, enforces limp floors & repairs cleanly in Simulation', () => {
+  assert.equal(sanitizeDamageModel('simulation'), 'simulation');
+  assert.equal(sanitizeDamageModel('anything-else'), 'arcade');
+
+  // Arcade mode stays 100% inert
+  const arcade = new VehicleDamageModel('arcade');
+  arcade.applyLandingImpact(1.0, 1.0);
+  arcade.applyChassisScrape(0.9);
+  arcade.applyBoulderImpact(1.0);
+  arcade.applyGeyserBlast(1.0);
+  arcade.stepFixed(2.0, 8000, 1, true, 1, 0.9, 25, 1.0);
+  assert.equal(arcade.getOverallHealth(), 100);
+  assert.equal(arcade.getFieldRepairCost(), 0);
+  assert.deepEqual(arcade.getPhysicsModifiers(), NEUTRAL_DAMAGE_MODIFIERS);
+
+  // Simulation mode degrades subsystems & respects tune bump absorption
+  const softSim = new VehicleDamageModel('simulation');
+  const stiffSim = new VehicleDamageModel('simulation');
+  const lostPlush = softSim.applyLandingImpact(0.95, 0.72);
+  const lostHarsh = stiffSim.applyLandingImpact(0.95, 1.25);
+  assert.ok(lostPlush > 0 && lostHarsh > lostPlush, 'Lower bumpAbsorbMult mitigates landing shock');
+
+  // Heavy repeated abuse must hit bounded limp floors (never 0x deadlock)
+  for (let i = 0; i < 20; i++) {
+    stiffSim.applyBoulderImpact(1.0);
+    stiffSim.applyLandingImpact(1.0, 1.2);
+    stiffSim.applyChassisScrape(0.95);
+    stiffSim.applyGeyserBlast(1.0);
+  }
+  const mods = stiffSim.getPhysicsModifiers();
+  assert.ok(mods.torqueMult >= 0.6, `Engine limp floor violated: ${mods.torqueMult}`);
+  assert.ok(mods.maxSpeedMult >= 0.68, `Speed limp floor violated: ${mods.maxSpeedMult}`);
+  assert.ok(mods.springMult >= 0.64, `Spring limp floor violated: ${mods.springMult}`);
+  assert.ok(mods.gripMult >= 0.66, `Tire grip limp floor violated: ${mods.gripMult}`);
+  assert.ok(stiffSim.getSmokeIntensity() > 0.8, 'Severely damaged engine emits dense smoke');
+  assert.equal(stiffSim.getSnapshot().limpActive, true);
+
+  const cost = stiffSim.getFieldRepairCost();
+  assert.ok(cost >= 15 && cost <= 95, `Field repair cost out of fair range: ${cost}`);
+
+  // Checkpoint Pit-Stop (+52) & Custom Fuel Patch (+22) & Full Pit Service
+  const cpRep = stiffSim.applyCheckpointPitStop(52);
+  assert.equal(cpRep.repaired, true);
+  assert.ok(stiffSim.engine >= 52 && stiffSim.suspension >= 52);
+
+  const patchRep = stiffSim.applyCustomFuelPatch(22);
+  assert.equal(patchRep.repaired, true);
+  assert.ok(stiffSim.engine >= 74);
+
+  const fullRep = stiffSim.applyFullPitRepair();
+  assert.equal(fullRep.repaired, true);
+  assert.equal(stiffSim.getOverallHealth(), 100);
+  assert.equal(stiffSim.getFieldRepairCost(), 0);
+});
+
+test('Prompt 14: U/F keybinds, damageModel pref persistence, Garage spendCoins & Autoplay damage protection', () => {
+  assert.equal(resolveDrivingKeyAction('KeyU', 'u'), 'dyno-tune');
+  assert.equal(resolveDrivingKeyAction('KeyF', 'f'), 'field-repair');
+  assert.equal(resolveDrivingKeyAction('KeyG', 'g'), 'garage');
+  assert.equal(resolveDrivingKeyAction('KeyB', 'b'), 'track-editor');
+
+  assert.equal(sanitizeUserPrefs(null).damageModel, 'arcade');
+  assert.equal(sanitizeUserPrefs({ damageModel: 'simulation' }).damageModel, 'simulation');
+  assert.equal(sanitizeUserPrefs({ damageModel: 'bogus' }).damageModel, 'arcade');
+
+  // GarageStore spendCoins guards insufficient funds cleanly
+  const garage = new GarageStore();
+  garage.resetSave();
+  garage.addCoins(50);
+  const startCoins = garage.getCoins();
+  assert.equal(garage.spendCoins(startCoins + 10), false);
+  assert.equal(garage.getCoins(), startCoins);
+  assert.equal(garage.spendCoins(35), true);
+  assert.equal(garage.getCoins(), startCoins - 35);
+
+  // Autoplay Simulation Damage guard suppresses flat-ground Nitro on hurt engine & feathers high-speed hurt suspension
+  const phys = new VehiclePhysics('baja-truck');
+  phys.x = 22;
+  phys.vx = 25;
+  phys.nitro = phys.nitroCapacity;
+  phys.groundedCount = 2;
+  phys.groundedWheelCount = 2;
+  phys.totalWheelCount = 2;
+
+  const ai = new PredictiveAutoplay();
+  const guarded = ai.compute(
+    phys,
+    [],
+    FIXED_DT,
+    false,
+    'speedrunner',
+    { inSlipstream: true, slipstreamCharge: 0.9 },
+    undefined,
+    {
+      simulationActive: true,
+      engine: 28,
+      suspension: 26,
+      tires: 30,
+      chassis: 50,
+      overall: 32,
+    }
+  );
+  assert.equal(Boolean(guarded.input.nitro), false, 'Hurt engine suppresses flat-ground Nitro');
+  assert.ok(
+    guarded.input.throttle <= 0.72,
+    `Hurt suspension feathers flat-out throttle at high speed (got ${guarded.input.throttle})`
+  );
+});
+

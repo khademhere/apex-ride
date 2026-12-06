@@ -2,14 +2,24 @@ import {
   BridgeLoadPoint,
   CollectibleItem,
   ControlInput,
+  DamagePhysicsModifiers,
   GameOverReason,
+  ResolvedTuneMultipliers,
   UpgradeMultipliers,
   VEHICLES,
   VehicleId,
+  VehicleProTune,
   VehicleSpec,
   WheelState,
 } from './types';
 import { DEFAULT_UPGRADE_MULTIPLIERS } from './garage';
+import {
+  DEFAULT_PRO_TUNE,
+  NEUTRAL_TUNE_MULTIPLIERS,
+  resolveProTuneMultipliers,
+  sanitizeProTune,
+} from './tuningDyno';
+import { NEUTRAL_DAMAGE_MODIFIERS } from './damage';
 import { terrainHeightAt, terrainSlopeAt } from './terrain';
 import { PROP_CHUNK_WIDTH, evaluateBridgeDeckAt, getBridgeSpanForChunk } from './props';
 
@@ -95,6 +105,10 @@ export class VehiclePhysics {
   public nitroCapacity = 100;
   public nitroActive = false;
   public upgrades: UpgradeMultipliers = { ...DEFAULT_UPGRADE_MULTIPLIERS };
+  public proTune: VehicleProTune = { ...DEFAULT_PRO_TUNE };
+  public tuneMults: ResolvedTuneMultipliers = { ...NEUTRAL_TUNE_MULTIPLIERS };
+  public damageMods: DamagePhysicsModifiers = { ...NEUTRAL_DAMAGE_MODIFIERS };
+  public lastAvgSkid = 0;
   public coins = 0;
   public distance = 0;
   public peakSpeedKmh = 0;
@@ -175,6 +189,23 @@ export class VehiclePhysics {
     if (prevNitroCap > 0) {
       this.nitro = Math.min(nextNitroCap, this.nitro + Math.max(0, nextNitroCap - prevNitroCap));
     }
+  }
+
+  public setProTune(tune: VehicleProTune): void {
+    this.proTune = sanitizeProTune(tune);
+    this.tuneMults = resolveProTuneMultipliers(this.proTune);
+  }
+
+  public setDamageModifiers(mods: DamagePhysicsModifiers | null): void {
+    if (!mods) {
+      this.damageMods = { ...NEUTRAL_DAMAGE_MODIFIERS };
+      return;
+    }
+    this.damageMods = mods;
+  }
+
+  public getEffectiveRideHeightScale(): number {
+    return this.tuneMults.rideHeightMult * this.damageMods.rideHeightMult;
   }
 
   public reset(vehicleId: VehicleId = this.spec.id): void {
@@ -324,7 +355,11 @@ export class VehiclePhysics {
     // Consume fuel smoothly (+2.2%/s extra fuel burn on Nitro in Eco-Fuel mode)
     const cap = Math.max(1, this.getEffectiveFuelCapacity());
     const nitroFuelPenalty = this.ecoFuelMode && wantsNitro ? (cap * 0.022) * dt : 0;
-    const burn = (this.spec.fuelBurnIdle + effThrottle * this.spec.fuelBurnThrottle) * dt + nitroFuelPenalty;
+    const burn =
+      (this.spec.fuelBurnIdle + effThrottle * this.spec.fuelBurnThrottle) *
+        this.damageMods.fuelBurnMult *
+        dt +
+      nitroFuelPenalty;
     const actualBurn = Math.min(this.fuel, burn);
     this.fuel = Math.max(0, this.fuel - burn);
     this.fuelBurnedTotalPct += (actualBurn / cap) * 100;
@@ -386,14 +421,22 @@ export class VehiclePhysics {
     let maxWheelImpact = 0;
     const drivenCount = this.wheels.filter((w) => w.spec.driven).length || 1;
 
+    const tune = this.tuneMults;
+    const dmg = this.damageMods;
+    const rideScale = tune.rideHeightMult * dmg.rideHeightMult;
+    const cogWorldX = this.x + tune.cogOffsetX * cosA;
+    const cogWorldY = this.y + tune.cogOffsetX * sinA;
+
     for (const w of this.wheels) {
       w.prevCompression = w.compression;
+      const effRestLen = w.spec.restLength * rideScale;
+      const effMaxComp = w.spec.maxCompression * tune.rideHeightMult;
 
       const mountWX = this.x + w.spec.localX * cosA - w.spec.localY * sinA;
       const mountWY = this.y + w.spec.localX * sinA + w.spec.localY * cosA;
 
-      const fullHubX = mountWX - upX * w.spec.restLength;
-      const fullHubY = mountWY - upY * w.spec.restLength;
+      const fullHubX = mountWX - upX * effRestLen;
+      const fullHubY = mountWY - upY * effRestLen;
 
       const surf = surfaceHeightAndSlope(fullHubX, bridgeLoads, env);
       const groundY = surf.y;
@@ -416,16 +459,16 @@ export class VehiclePhysics {
         w.grounded = true;
         grounded++;
 
-        const comp = Math.min(w.spec.maxCompression + 0.25, penetration);
-        w.compression = Math.min(w.spec.maxCompression, comp);
+        const comp = Math.min(effMaxComp + 0.25, penetration);
+        w.compression = Math.min(effMaxComp, comp);
 
         const compVel = (w.compression - w.prevCompression) / dt;
-        const bumpRatio = Math.max(0, (comp - w.spec.maxCompression * 0.85) / 0.2);
+        const bumpRatio = Math.max(0, (comp - effMaxComp * 0.85) / 0.2);
         const bumpForce = bumpRatio * bumpRatio * 140;
 
         const springForce =
-          w.compression * (w.spec.stiffness * this.upgrades.stiffnessMult) +
-          compVel * (w.spec.damping * this.upgrades.dampingMult) +
+          w.compression * (w.spec.stiffness * this.upgrades.stiffnessMult * tune.springMult * dmg.springMult) +
+          compVel * (w.spec.damping * this.upgrades.dampingMult * tune.damperMult * dmg.damperMult) +
           bumpForce;
         const clampedNormal = Math.max(0, springForce);
         w.normalForce = clampedNormal;
@@ -439,12 +482,12 @@ export class VehiclePhysics {
         fx += nfx;
         fy += nfy;
 
-        const rx = fullHubX - this.x;
-        const ry = fullHubY - this.y;
+        const rx = fullHubX - cogWorldX;
+        const ry = fullHubY - cogWorldY;
         torque += rx * nfy - ry * nfx;
 
-        if (penetration > w.spec.maxCompression + 0.08) {
-          const excess = penetration - (w.spec.maxCompression + 0.08);
+        if (penetration > effMaxComp + 0.08) {
+          const excess = penetration - (effMaxComp + 0.08);
           this.y += excess * 0.45;
           if (this.vy < 0) this.vy *= 0.65;
         }
@@ -454,8 +497,10 @@ export class VehiclePhysics {
         const vLong = velAtContactX * tangX + velAtContactY * tangY;
 
         let driveForce = 0;
-        const effMaxSpeed = this.spec.maxSpeed * this.upgrades.maxSpeedMult;
-        const effEngineTorque = this.spec.engineTorque * this.upgrades.torqueMult;
+        const effMaxSpeed =
+          this.spec.maxSpeed * this.upgrades.maxSpeedMult * tune.maxSpeedMult * dmg.maxSpeedMult;
+        const effEngineTorque =
+          this.spec.engineTorque * this.upgrades.torqueMult * tune.torqueMult * dmg.torqueMult;
         const speedRatio = Math.max(0, Math.min(1, Math.abs(vLong) / effMaxSpeed));
 
         let torqueMult = 1.0;
@@ -491,11 +536,17 @@ export class VehiclePhysics {
           }
         }
 
-        driveForce -= vLong * 0.14;
+        driveForce -= vLong * (0.14 * tune.rollingDragMult);
 
         const envGripMult = (env?.globalGripMult ?? 1.0) * (env?.localGripMult ?? 1.0);
         const maxTraction =
-          clampedNormal * (this.spec.tireGrip * this.upgrades.gripMult * envGripMult) + 1.8;
+          clampedNormal *
+            (this.spec.tireGrip *
+              this.upgrades.gripMult *
+              tune.tireGripMult *
+              dmg.gripMult *
+              envGripMult) +
+          1.8;
         const appliedForce = Math.max(-maxTraction, Math.min(maxTraction, driveForce));
         const slip = Math.abs(driveForce - appliedForce) / (maxTraction + 1);
 
@@ -505,9 +556,9 @@ export class VehiclePhysics {
         fy += tfy;
         torque += rx * tfy - ry * tfx;
 
-        const visualComp = Math.min(w.spec.maxCompression, comp);
-        w.worldX = mountWX - upX * (w.spec.restLength - visualComp);
-        w.worldY = mountWY - upY * (w.spec.restLength - visualComp);
+        const visualComp = Math.min(effMaxComp, comp);
+        w.worldX = mountWX - upX * (effRestLen - visualComp);
+        w.worldY = mountWY - upY * (effRestLen - visualComp);
 
         const targetWheelOmega = vLong / w.spec.radius + (effThrottle - brake * 0.6) * slip * 18;
         w.angularVel += (targetWheelOmega - w.angularVel) * Math.min(1, dt * 25);
@@ -537,6 +588,7 @@ export class VehiclePhysics {
     this.groundedCount = grounded;
     this.groundedWheelCount = grounded;
     this.totalWheelCount = this.wheels.length;
+    this.lastAvgSkid = grounded > 0 ? totalSkid / grounded : 0;
 
     const groundSlopeCenter = terrainSlopeAt(this.x);
     const groundAngleCenter = Math.atan(groundSlopeCenter);
@@ -728,7 +780,11 @@ export class VehiclePhysics {
     const speedKmh = curSpeed * 3.6;
     this.peakSpeedKmh = Math.max(this.peakSpeedKmh, speedKmh);
 
-    const effMaxSpeed = this.spec.maxSpeed * this.upgrades.maxSpeedMult;
+    const effMaxSpeed =
+      this.spec.maxSpeed *
+      this.upgrades.maxSpeedMult *
+      this.tuneMults.maxSpeedMult *
+      this.damageMods.maxSpeedMult;
     const wheelSpeed = Math.abs(this.vx) / effMaxSpeed;
     const gearWave = this.spec.drivetrain === 'ev' ? 0 : (wheelSpeed * 4.5) % 1;
     const targetRpm =

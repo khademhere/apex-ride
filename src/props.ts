@@ -236,6 +236,8 @@ export class WorldPropsManager {
   private biomeId: BiomeId;
   private gameMode: GameModeId = 'endless';
   private hazardsIntensity: HazardIntensity = 'standard';
+  private pitStopMode = false;
+  private pitStopMat: THREE.MeshStandardMaterial;
 
   private bridgeMat: THREE.MeshStandardMaterial;
   private towerMat: THREE.MeshStandardMaterial;
@@ -286,6 +288,13 @@ export class WorldPropsManager {
       emissiveIntensity: 0.75,
       roughness: 0.3,
       metalness: 0.5,
+    });
+    this.pitStopMat = new THREE.MeshStandardMaterial({
+      color: 0x10b981,
+      emissive: 0x059669,
+      emissiveIntensity: 1.15,
+      roughness: 0.25,
+      metalness: 0.35,
     });
     this.finishMat = new THREE.MeshStandardMaterial({
       color: 0xfef08a,
@@ -513,12 +522,28 @@ export class WorldPropsManager {
       g.add(post, beacon);
     }
 
-    const crossbar = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.36, 6.0), this.accentMat);
+    const crossbar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.26, 0.36, 6.0),
+      this.pitStopMode ? this.pitStopMat : this.accentMat
+    );
     crossbar.position.set(0, 4.1, 0);
     g.add(crossbar);
 
+    if (this.pitStopMode) {
+      // Glowing emerald pit-stop service apron strip across the track bed
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.08, 5.4), this.pitStopMat);
+      pad.position.set(0, 0.14, 0);
+      g.add(pad);
+    }
+
     g.position.set(meters, gy - 0.1, 0);
     return g;
+  }
+
+  public setPitStopMode(enabled: boolean): void {
+    if (this.pitStopMode === enabled) return;
+    this.pitStopMode = enabled;
+    this.reset();
   }
 
   private buildDestructible(kind: 'crate' | 'barrel' | 'crystal', x: number, y: number): THREE.Group {
@@ -888,6 +913,7 @@ export class WorldPropsManager {
     this.crateMat.dispose();
     this.barrelMat.dispose();
     this.accentMat.dispose();
+    this.pitStopMat.dispose();
     this.finishMat.dispose();
     this.crystalMat.dispose();
   }

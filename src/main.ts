@@ -15,6 +15,7 @@ import {
   CameraMode,
   ControlInput,
   CustomTrackBlueprint,
+  DamageModelId,
   DynamicWeatherState,
   GameModeId,
   GamePhase,
@@ -32,6 +33,7 @@ import {
   VEHICLES,
   VehicleId,
   VehicleLivery,
+  VehicleProTune,
   WeatherModeId,
 } from './types';
 import { ProceduralTextureLibrary } from './textures';
@@ -91,6 +93,13 @@ import {
 import { runAutoplayAuditSuite } from './autoplayAudit';
 import { compileCustomTrack } from './trackSerializer';
 import { TrackEditorController } from './trackEditor';
+import {
+  TuneStore,
+  computeDynoMetrics,
+  evaluateDropTestDisplacement,
+  resolveProTuneMultipliers,
+} from './tuningDyno';
+import { VehicleDamageModel } from './damage';
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -145,6 +154,8 @@ class ApexRidgeApp {
   private readonly trackEditor: TrackEditorController;
   private readonly garage: GarageStore;
   private readonly liveryStore: LiveryStore;
+  private readonly tuneStore: TuneStore;
+  private readonly damageModel: VehicleDamageModel;
   private readonly director = new DirectorController();
   private readonly ghost: GhostController;
   private readonly proTelemetry: ProTelemetryHud;
@@ -280,6 +291,9 @@ class ApexRidgeApp {
   private garageDragLastX = 0;
   private garageDragLastY = 0;
   private garageAutoSpin = true;
+  private dropTestElapsed: number | null = null;
+  private damageSmokeTimer = 0;
+  private geyserDamageCooldown = 0;
 
   // Throttled PMREM guard
   private pmremEnvTex: THREE.Texture | null = null;
@@ -290,7 +304,9 @@ class ApexRidgeApp {
     this.isSoftwareGl = detectSoftwareWebGL();
     this.garage = new GarageStore();
     this.liveryStore = new LiveryStore();
+    this.tuneStore = new TuneStore();
     this.prefs = loadUserPrefs();
+    this.damageModel = new VehicleDamageModel(this.prefs.damageModel ?? 'arcade');
     this.packConfig = loadPackConfig();
     this.hazardConfig = loadHazardConfig();
     this.vehicleId = this.garage.getSelectedVehicle();
@@ -455,6 +471,7 @@ class ApexRidgeApp {
     this.worldProps = new WorldPropsManager(this.biomeId);
     this.worldProps.setGameMode(this.gameMode);
     this.worldProps.setHazardsIntensity(this.hazardConfig.intensity);
+    this.worldProps.setPitStopMode(this.damageModel.isSimulation());
     this.scene.add(this.worldProps.root);
 
     this.weather = new WeatherSystem(this.renderer, this.isSoftwareGl, this.biomeId);
@@ -476,6 +493,8 @@ class ApexRidgeApp {
       this.garage.getMultipliers(this.vehicleId)
     );
     this.physics.setEcoFuelMode(this.gameMode === 'eco-fuel');
+    this.physics.setProTune(this.tuneStore.getTune(this.vehicleId));
+    this.physics.setDamageModifiers(this.damageModel.getPhysicsModifiers());
     this.autoplayAI = new PredictiveAutoplay();
     this.vehicleRig = new VehicleRig(this.textures.vehicle, this.vehicleId);
     this.vehicleRig.applyLivery(this.liveryStore.getLivery(this.vehicleId));
@@ -575,8 +594,21 @@ class ApexRidgeApp {
       onPurchaseUpgrade: (vid, stat) => this.purchaseUpgrade(vid, stat),
       onUpdateLivery: (vid, patch) => this.updateVehicleLivery(vid, patch),
       onResetLivery: (vid) => this.resetVehicleLivery(vid),
+      onUpdateProTune: (vid, tune) => this.updateVehicleProTune(vid, tune),
+      onResetProTune: (vid) => this.resetVehicleProTune(vid),
+      onTriggerDropTest: () => this.triggerDynoDropTest(),
+      onSelectDamageModel: (dm) => this.selectDamageModel(dm),
+      onFieldRepair: () => this.performFieldRepair(),
       onGarageTabChange: (tab) => {
         if (tab === 'achievements') this.syncAchievementsHud();
+        if (tab === 'dyno') {
+          this.hud.syncDynoData(
+            this.vehicleId,
+            this.tuneStore.getTune(this.vehicleId),
+            this.garage.getSnapshot(),
+            this.dropTestElapsed
+          );
+        }
       },
       onWashVehicle: () => this.washVehicle(),
       onSelectMode: (mode) => this.selectGameMode(mode),
@@ -878,6 +910,44 @@ class ApexRidgeApp {
         ) {
           e.preventDefault();
           this.toggleGarage();
+          return;
+        }
+      }
+
+      if (action === 'dyno-tune') {
+        if (
+          !this.benchmark.running &&
+          this.phase === 'playing' &&
+          !this.photoMode.active &&
+          !this.replay.active
+        ) {
+          e.preventDefault();
+          if (this.garageOpen && this.hud.getActiveGarageTab() === 'dyno') {
+            this.toggleGarage(false);
+          } else {
+            if (!this.garageOpen) this.toggleGarage(true);
+            this.hud.setGarageTab('dyno');
+            this.hud.syncDynoData(
+              this.vehicleId,
+              this.tuneStore.getTune(this.vehicleId),
+              this.garage.getSnapshot(),
+              this.dropTestElapsed
+            );
+          }
+          return;
+        }
+      }
+
+      if (action === 'field-repair') {
+        if (
+          !this.benchmark.running &&
+          this.phase === 'playing' &&
+          !this.photoMode.active &&
+          !this.replay.active &&
+          this.damageModel.isSimulation()
+        ) {
+          e.preventDefault();
+          this.performFieldRepair();
           return;
         }
       }
@@ -1190,10 +1260,17 @@ class ApexRidgeApp {
     this.vehicleRig.setNightBeamStrength(this.timeOfDayState?.nightFactor ?? 0);
     this.audio.setDrivetrain(VEHICLES[id].drivetrain);
     this.physics.switchVehicleKeepRun(id, this.garage.getMultipliers(id));
+    const activeTune = this.tuneStore.getTune(id);
+    this.physics.setProTune(activeTune);
+    this.physics.setDamageModifiers(this.damageModel.getPhysicsModifiers());
+    this.dropTestElapsed = null;
     this.rebuildPackForState();
-    this.vehicleRig.sync(this.physics, 1, 0);
+    this.syncGaragePreviewRig(0);
     this.vehicleRig.setWearState(this.wear.wearLevel, this.wear.wetnessLevel, this.biomeId);
     this.autoplayAI.reset();
+    if (this.garageOpen) {
+      this.hud.syncDynoData(id, activeTune, this.garage.getSnapshot(), this.dropTestElapsed);
+    }
     this.pushHudSnapshot();
   }
 
@@ -1286,6 +1363,141 @@ class ApexRidgeApp {
     this.pushHudSnapshot();
   }
 
+  private updateVehicleProTune(vehicleId: VehicleId, tune: VehicleProTune): void {
+    const saved = this.tuneStore.setTune(vehicleId, tune);
+    if (vehicleId === this.vehicleId) {
+      this.physics.setProTune(saved);
+      if (this.garageOpen) {
+        this.syncGaragePreviewRig(0);
+      }
+    }
+    this.hud.syncDynoData(vehicleId, saved, this.garage.getSnapshot(), this.dropTestElapsed);
+    this.pushHudSnapshot();
+  }
+
+  private resetVehicleProTune(vehicleId: VehicleId): void {
+    const reset = this.tuneStore.resetVehicle(vehicleId);
+    if (vehicleId === this.vehicleId) {
+      this.physics.setProTune(reset);
+      this.dropTestElapsed = 0;
+      if (this.garageOpen) {
+        this.syncGaragePreviewRig(0);
+      }
+    }
+    this.hud.syncDynoData(vehicleId, reset, this.garage.getSnapshot(), this.dropTestElapsed);
+    this.challenges.enqueueToast(
+      'mode',
+      'DYNO RESET TO STOCK',
+      `${VEHICLES[vehicleId].name} · 1.00× Factory Baseline`,
+      '#94a3b8'
+    );
+    this.pushHudSnapshot();
+  }
+
+  private triggerDynoDropTest(): void {
+    this.audio.unlock();
+    this.dropTestElapsed = 0.001;
+    this.audio.playImpact(0.28);
+    if (this.garageOpen) {
+      this.hud.syncDynoData(
+        this.vehicleId,
+        this.tuneStore.getTune(this.vehicleId),
+        this.garage.getSnapshot(),
+        this.dropTestElapsed
+      );
+    }
+  }
+
+  private selectDamageModel(model: DamageModelId): void {
+    if (this.damageModel.getModel() === model) return;
+    this.damageModel.setModel(model);
+    this.prefs.damageModel = model;
+    saveUserPrefs(this.prefs);
+    this.physics.setDamageModifiers(this.damageModel.getPhysicsModifiers());
+    this.worldProps.setPitStopMode(this.damageModel.isSimulation());
+    this.worldProps.update(this.physics.x, this.physics.y, 0, 0, this.simTime, this.particles);
+    this.challenges.enqueueToast(
+      'mode',
+      model === 'simulation' ? 'SIMULATION DAMAGE ARMED' : 'ARCADE DAMAGE MODE',
+      model === 'simulation'
+        ? '4-Subsystem wear active · Pit-Stops every 250m [F to Field Repair]'
+        : 'Mechanical wear disabled · Unlimited chassis durability',
+      model === 'simulation' ? '#f59e0b' : '#38bdf8'
+    );
+    this.pushHudSnapshot();
+  }
+
+  private performFieldRepair(): void {
+    if (!this.damageModel.isSimulation()) return;
+    const cost = this.damageModel.getFieldRepairCost();
+    if (cost <= 0) {
+      this.challenges.enqueueToast(
+        'mode',
+        'VEHICLE SYSTEMS OPTIMAL',
+        'No emergency pit-stop service needed',
+        '#10b981'
+      );
+      this.pushHudSnapshot();
+      return;
+    }
+    if (!this.garage.spendCoins(cost)) {
+      this.challenges.enqueueToast(
+        'mode',
+        `NEED ${cost} COINS FOR PIT REPAIR`,
+        'Reach the next 250m Checkpoint gate for a free Pit-Stop',
+        '#f43f5e'
+      );
+      this.pushHudSnapshot();
+      return;
+    }
+    this.audio.unlock();
+    const rep = this.damageModel.applyFullPitRepair('FIELD EMERGENCY REPAIR');
+    this.physics.setDamageModifiers(this.damageModel.getPhysicsModifiers());
+    this.audio.playPitStopWrench();
+    this.particles.spawnPitStopBurst(this.physics.x, this.physics.y, this.vehicleRig.getLaneZ());
+    this.challenges.enqueueToast(
+      'mode',
+      `FIELD PIT REPAIR · -${cost} COINS`,
+      `Restored +${rep.totalPointsRestored} pts across all 4 subsystems`,
+      '#10b981'
+    );
+    this.pushHudSnapshot();
+  }
+
+  private syncGaragePreviewRig(realDt: number): void {
+    if (!this.garageOpen) {
+      this.vehicleRig.sync(this.physics, 1, 0);
+      return;
+    }
+    const tune = this.tuneStore.getTune(this.vehicleId);
+    const mults = resolveProTuneMultipliers(tune);
+    let dropOffset = 0;
+    if (this.dropTestElapsed !== null) {
+      this.dropTestElapsed += realDt;
+      if (this.dropTestElapsed > 2.6) {
+        this.dropTestElapsed = null;
+      } else {
+        const metrics = computeDynoMetrics(
+          VEHICLES[this.vehicleId],
+          this.garage.getMultipliers(this.vehicleId),
+          tune
+        );
+        dropOffset = evaluateDropTestDisplacement(
+          this.dropTestElapsed,
+          metrics.natFreqHz,
+          metrics.dampingRatio,
+          0.26
+        );
+      }
+      if (this.hud.getActiveGarageTab() === 'dyno') {
+        this.hud.redrawDynoCanvas(this.dropTestElapsed);
+      }
+    }
+    const stanceLift = (mults.rideHeightMult - 1.0) * 0.45 + dropOffset;
+    const stancePitch = -tune.cogBias * 0.055;
+    this.vehicleRig.sync(this.physics, 1, 0, stanceLift, stancePitch);
+  }
+
   private purchaseUpgrade(vehicleId: VehicleId, stat: UpgradeStatKey): void {
     const res = this.garage.purchaseUpgrade(vehicleId, stat);
     if (res.ok) {
@@ -1376,11 +1588,15 @@ class ApexRidgeApp {
       hazardConfig: { ...this.hazardConfig },
       cameraMode: this.cameraMode,
       autoplay: this.autoplayEnabled,
+      damageModel: this.damageModel.getModel(),
     });
 
     this.seedCode = setActiveTerrainSeed(BENCHMARK_SEED);
     this.gameMode = 'endless';
     this.cameraMode = 'director';
+    this.damageModel.setModel('arcade');
+    this.physics.setDamageModifiers(null);
+    this.worldProps.setPitStopMode(false);
     this.hazardConfig = {
       intensity: 'off',
       weatherMode: 'dynamic-fronts',
@@ -1410,6 +1626,10 @@ class ApexRidgeApp {
     this.cameraMode = snap.cameraMode;
     this.autoplayEnabled = snap.autoplay;
     this.packConfig = snap.packConfig;
+    const restoredDm = snap.damageModel ?? this.prefs.damageModel ?? 'arcade';
+    this.damageModel.setModel(restoredDm);
+    this.physics.setDamageModifiers(this.damageModel.getPhysicsModifiers());
+    this.worldProps.setPitStopMode(this.damageModel.isSimulation());
     if (snap.biomeId !== this.biomeId) {
       this.applyBiome(snap.biomeId);
     }
@@ -1450,6 +1670,8 @@ class ApexRidgeApp {
     this.vehicleRig.setNightBeamStrength(this.timeOfDayState?.nightFactor ?? 0);
     this.audio.setDrivetrain(VEHICLES[this.vehicleId].drivetrain);
     this.physics.setUpgrades(this.garage.getMultipliers(this.vehicleId));
+    this.physics.setProTune(this.tuneStore.getTune(this.vehicleId));
+    this.physics.setDamageModifiers(this.damageModel.getPhysicsModifiers());
     this.rebuildPackForState();
     this.vehicleRig.sync(this.physics, 1, 0);
     this.pushHudSnapshot();
@@ -1551,6 +1773,12 @@ class ApexRidgeApp {
     this.pedalNitroHeld = false;
     this.physics.setEcoFuelMode(this.gameMode === 'eco-fuel');
     this.physics.setUpgrades(this.garage.getMultipliers(this.vehicleId));
+    this.physics.setProTune(this.tuneStore.getTune(this.vehicleId));
+    this.damageModel.reset();
+    this.damageSmokeTimer = 0;
+    this.geyserDamageCooldown = 0;
+    this.dropTestElapsed = null;
+    this.physics.setDamageModifiers(this.damageModel.getPhysicsModifiers());
     this.physics.reset(this.vehicleId);
     this.autoplayAI.reset();
     this.director.reset();
@@ -1610,6 +1838,12 @@ class ApexRidgeApp {
     this.autoplayEnabled = false;
     this.physics.setEcoFuelMode(this.gameMode === 'eco-fuel');
     this.physics.setUpgrades(this.garage.getMultipliers(this.vehicleId));
+    this.physics.setProTune(this.tuneStore.getTune(this.vehicleId));
+    this.damageModel.reset();
+    this.damageSmokeTimer = 0;
+    this.geyserDamageCooldown = 0;
+    this.dropTestElapsed = null;
+    this.physics.setDamageModifiers(this.damageModel.getPhysicsModifiers());
     this.physics.reset(this.vehicleId);
     this.autoplayAI.reset();
     this.director.reset();
@@ -1675,7 +1909,14 @@ class ApexRidgeApp {
       this.garageAutoSpin = true;
       this.hud.toggleDrawer(false);
       this.audio.setPaused(true);
-      this.vehicleRig.sync(this.physics, 1, 0);
+      this.dropTestElapsed = null;
+      this.syncGaragePreviewRig(0);
+      this.hud.syncDynoData(
+        this.vehicleId,
+        this.tuneStore.getTune(this.vehicleId),
+        this.garage.getSnapshot(),
+        this.dropTestElapsed
+      );
       this.proTelemetry.update(null, 0, this.resolutionScale, false);
       const packSnap = this.getCurrentPackSummary();
       this.raceHud.update(
@@ -1690,7 +1931,8 @@ class ApexRidgeApp {
       );
       this.raceTelemetry.update(packSnap, false);
     } else {
-      // Restore exact gameplay camera framing & apply upgrades immediately
+      // Restore exact gameplay camera framing & apply upgrades/tune immediately
+      this.dropTestElapsed = null;
       this.camPos.copy(this.garageSavedCamPos);
       this.camTarget.copy(this.garageSavedCamTarget);
       this.currentFov = this.garageSavedFov;
@@ -1698,6 +1940,9 @@ class ApexRidgeApp {
       this.camera.updateProjectionMatrix();
       this.garageSpotlight.intensity = 0;
       this.physics.setUpgrades(this.garage.getMultipliers(this.vehicleId));
+      this.physics.setProTune(this.tuneStore.getTune(this.vehicleId));
+      this.physics.setDamageModifiers(this.damageModel.getPhysicsModifiers());
+      this.vehicleRig.sync(this.physics, 1, 0);
       this.accumulator = 0;
       this.lastTimestamp = performance.now();
       this.audio.setPaused(this.phase === 'paused' || this.phase === 'gameover');
@@ -1966,7 +2211,7 @@ class ApexRidgeApp {
           const wRes = this.wear.step(realDt, 0, 0, 0, 0);
           this.vehicleRig.setWearState(wRes.wearLevel, wRes.wetnessLevel, this.biomeId);
         }
-        this.vehicleRig.sync(this.physics, 1, 0);
+        this.syncGaragePreviewRig(realDt);
       }
       return;
     }
@@ -2022,6 +2267,10 @@ class ApexRidgeApp {
           this.audio.playImpact(0.45 + hEv.boulderImpactStrength * 0.5);
           this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
           this.postFx.triggerChromaticImpulse(0.0028);
+          if (this.damageModel.isSimulation()) {
+            const lost = this.damageModel.applyBoulderImpact(0.5 + hEv.boulderImpactStrength * 0.65);
+            if (lost > 3) this.audio.playDamageCrunch(Math.min(1, lost / 22));
+          }
         }
         if (hEv.boulderRumbleGain > 0.12 && this.boulderRumbleCooldown <= 0) {
           this.boulderRumbleCooldown = 0.45;
@@ -2046,6 +2295,19 @@ class ApexRidgeApp {
       }
 
       const playerEnv = this.hazards.getEnvModifiersForCar(0, this.physics);
+      if (this.geyserDamageCooldown > 0) {
+        this.geyserDamageCooldown = Math.max(0, this.geyserDamageCooldown - FIXED_DT);
+      }
+      if (
+        !isTitleDemo &&
+        this.damageModel.isSimulation() &&
+        (playerEnv.externalAccelY ?? 0) > 6 &&
+        this.geyserDamageCooldown <= 0
+      ) {
+        this.geyserDamageCooldown = 1.6;
+        const gLost = this.damageModel.applyGeyserBlast(0.75);
+        if (gLost > 2.5) this.audio.playDamageCrunch(Math.min(0.85, gLost / 14));
+      }
 
       if (useAI) {
         const slipInfo = this.rivals.slipstream;
@@ -2069,6 +2331,10 @@ class ApexRidgeApp {
         const hazCtx = !isTitleDemo
           ? this.hazards.getAIHazardTelemetryForCar(this.physics)
           : undefined;
+        const dmgCtx =
+          !isTitleDemo && this.damageModel.isSimulation()
+            ? this.damageModel.getAutoplayContext()
+            : undefined;
         const ai = this.autoplayAI.compute(
           this.physics,
           nearby,
@@ -2076,7 +2342,8 @@ class ApexRidgeApp {
           this.gameMode === 'eco-fuel',
           aiStyle,
           packCtx,
-          hazCtx
+          hazCtx,
+          dmgCtx
         );
         activeInput = ai.input;
         this.aiStateLabel = ai.stateLabel;
@@ -2085,6 +2352,9 @@ class ApexRidgeApp {
         this.aiStateLabel = 'MANUAL';
       }
 
+      this.physics.setDamageModifiers(
+        isTitleDemo ? null : this.damageModel.getPhysicsModifiers()
+      );
       const prevRunCoins = this.physics.coins;
       const events = this.physics.step(activeInput, nearby, FIXED_DT, bridgeLoads, playerEnv);
 
@@ -2113,6 +2383,9 @@ class ApexRidgeApp {
           this.audio.playSoftBump(ev.impulse);
           this.postFx.triggerChromaticImpulse(0.0018);
           this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.16);
+          if (this.damageModel.isSimulation()) {
+            this.damageModel.applySoftContactBump(ev.impulse);
+          }
         }
       }
 
@@ -2137,18 +2410,63 @@ class ApexRidgeApp {
           this.garage.addCoins(gainedCoins);
         }
         if (events.collectedCoins > 0) this.audio.playCoin();
-        if (events.collectedFuel > 0) this.audio.playFuel();
+        if (events.collectedFuel > 0) {
+          this.audio.playFuel();
+          if (this.damageModel.isSimulation() && this.activeCustomBlueprint) {
+            const patchRep = this.damageModel.applyCustomFuelPatch(22);
+            if (patchRep.repaired) {
+              this.audio.playPitStopWrench();
+              this.particles.spawnPitStopBurst(this.physics.x, this.physics.y, playerLaneZNow);
+              this.challenges.enqueueToast(
+                'mode',
+                'FIELD PATCH APPLIED',
+                `+${patchRep.totalPointsRestored} pts mechanical integrity restored`,
+                '#10b981'
+              );
+            }
+          }
+        }
+        if (this.damageModel.isSimulation()) {
+          const dmgTick = this.damageModel.stepFixed(
+            FIXED_DT,
+            this.physics.rpm,
+            activeInput.throttle,
+            this.physics.nitroActive,
+            this.physics.turboHeat,
+            this.physics.lastAvgSkid,
+            Math.hypot(this.physics.vx, this.physics.vy),
+            this.physics.tuneMults.pressureMult
+          );
+          if (dmgTick.sputterTriggered) {
+            this.audio.playEngineSputter();
+          }
+        }
         if (events.landingImpact > 0.25) {
           this.audio.playImpact(events.landingImpact);
           this.shakeTrauma = Math.min(1, this.shakeTrauma + events.landingImpact * 0.48);
           if (events.landingImpact > 0.45) {
             this.postFx.triggerLandingImpact(events.landingImpact);
           }
+          if (this.damageModel.isSimulation() && events.landingImpact > 0.38) {
+            const lost = this.damageModel.applyLandingImpact(
+              events.landingImpact,
+              this.physics.tuneMults.bumpAbsorbMult
+            );
+            if (lost > 4.5) {
+              this.audio.playDamageCrunch(Math.min(1, lost / 18));
+            }
+          }
         }
         if (events.roofScrape > 0.15) {
           this.audio.playImpact(events.roofScrape);
           this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.45);
           this.particles.spawnFlameOrSpark(this.physics.x, this.physics.y + 0.8, 0, -this.physics.vx * 0.4, 2, true);
+          if (this.damageModel.isSimulation()) {
+            const sLost = this.damageModel.applyChassisScrape(events.roofScrape);
+            if (sLost > 3.5) {
+              this.audio.playDamageCrunch(Math.min(0.85, sLost / 14));
+            }
+          }
         }
         if (events.comboText) {
           this.lastComboText = events.comboText;
@@ -2344,6 +2662,25 @@ class ApexRidgeApp {
             true
           );
         }
+      }
+    }
+
+    // Prompt 14: Engine damage hood smoke plume & embers when Simulation Engine health < 45%
+    if (!isTitleDemo) {
+      const smokeInt = this.damageModel.getSmokeIntensity();
+      if (smokeInt > 0.04) {
+        this.damageSmokeTimer += dt;
+        const interval = Math.max(0.055, 0.22 - smokeInt * 0.15);
+        if (this.damageSmokeTimer >= interval) {
+          this.damageSmokeTimer = 0;
+          const c = Math.cos(this.physics.angle);
+          const s = Math.sin(this.physics.angle);
+          const hoodX = this.physics.x + c * 1.15 - s * 0.58;
+          const hoodY = this.physics.y + s * 1.15 + c * 0.58;
+          this.particles.spawnDamageSmoke(hoodX, hoodY, playerLaneZ, this.physics.vx, smokeInt);
+        }
+      } else {
+        this.damageSmokeTimer = 0;
       }
     }
 
@@ -2673,6 +3010,10 @@ class ApexRidgeApp {
       trackEditorOpen: this.trackEditor.isOpen(),
       activeCustomTrackName: this.activeCustomBlueprint?.name ?? null,
       activeCustomTrackGoalX: this.activeCustomBlueprint?.goalX ?? null,
+      damageModel: this.damageModel.getModel(),
+      damageState: this.damageModel.getSnapshot(),
+      activeTunePreset: this.tuneStore.getTune(this.vehicleId).presetId,
+      activeFieldRepairCost: this.damageModel.getFieldRepairCost(),
     };
     this.hud.update(snap, this.garage.getSnapshot(), this.liveryStore.getLivery(this.vehicleId));
   }
@@ -2686,8 +3027,20 @@ class ApexRidgeApp {
       f.wheelOffsets,
       f.wheelSpins,
       f.brakeGlow,
-      true
+      true,
+      f.damage?.rideHeightScale ?? 1.0
     );
+    if (this.replay.playing && f.damage && f.damage.smokeIntensity > 0.08 && Math.random() < 0.25) {
+      const c = Math.cos(f.chassisRot);
+      const s = Math.sin(f.chassisRot);
+      this.particles.spawnDamageSmoke(
+        f.chassisX + c * 1.15 - s * 0.58,
+        f.chassisY + s * 1.15 + c * 0.58,
+        f.playerLaneZ,
+        0,
+        f.damage.smokeIntensity
+      );
+    }
     this.vehicleRig.setNightBeamStrength(f.headlightIntensity);
     this.rivals.applyReplayRivals(f.rivals, f.headlightIntensity);
     this.ghost.applyReplayPose(
@@ -2906,6 +3259,22 @@ class ApexRidgeApp {
             if (this.phase !== 'playing') return;
             const refilled = this.physics.refillCheckpointFuel();
             this.audio.playFuel();
+            let pitSuffix = '';
+            if (this.damageModel.isSimulation()) {
+              const rep = this.damageModel.applyCheckpointPitStop(52);
+              this.physics.setDamageModifiers(this.damageModel.getPhysicsModifiers());
+              if (rep.repaired) {
+                this.audio.playPitStopWrench();
+                this.particles.spawnPitStopBurst(
+                  this.physics.x,
+                  this.physics.y,
+                  this.vehicleRig.getLaneZ()
+                );
+                pitSuffix = ` · Pit-Stop +${rep.totalPointsRestored} pts`;
+              } else {
+                pitSuffix = ' · Pit-Stop OK';
+              }
+            }
             if (
               this.gameMode === 'time-attack' &&
               (meters === 250 || meters === 500 || meters === 750)
@@ -2920,14 +3289,14 @@ class ApexRidgeApp {
               this.challenges.enqueueToast(
                 'mode',
                 `${meters}M SPLIT · ${this.runElapsed.toFixed(2)}s`,
-                `+${refilled}% Checkpoint Fuel`,
+                `+${refilled}% Checkpoint Fuel${pitSuffix}`,
                 '#38bdf8'
               );
             } else {
               this.challenges.enqueueToast(
                 'mode',
-                `CHECKPOINT ${meters}M`,
-                `+${refilled}% Fuel Refill`,
+                pitSuffix.includes('+') ? `PIT-STOP REPAIRED (${meters}M)` : `CHECKPOINT ${meters}M`,
+                `+${refilled}% Fuel Refill${pitSuffix}`,
                 '#10b981'
               );
             }
@@ -3052,6 +3421,7 @@ class ApexRidgeApp {
             this.weatherStateScratch.lightningGlow,
             this.skyLightning.getCurrentGlow()
           );
+          this.damageModel.writeReplaySnapshot(slot.damage, this.physics.tuneMults.rideHeightMult);
         });
       }
 

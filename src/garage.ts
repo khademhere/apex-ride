@@ -281,6 +281,15 @@ export class GarageStore {
     this.persistToStorage();
   }
 
+  public spendCoins(amount: number): boolean {
+    if (!Number.isFinite(amount) || amount <= 0) return false;
+    const cost = Math.round(amount);
+    if (this.data.coins < cost) return false;
+    this.data.coins -= cost;
+    this.persistToStorage();
+    return true;
+  }
+
   public getSelectedVehicle(): VehicleId {
     return this.data.selectedVehicle;
   }

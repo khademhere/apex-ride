@@ -1,6 +1,7 @@
 import {
   AIStateLabel,
   AiPersonalityId,
+  AutoplayDamageContext,
   CollectibleItem,
   ControlInput,
   HazardTelemetryForAI,
@@ -132,6 +133,55 @@ export class PredictiveAutoplay {
   }
 
   public compute(
+    physics: VehiclePhysics,
+    collectibles: CollectibleItem[],
+    dt: number,
+    ecoMode = false,
+    personality: AiPersonalityId = 'safe-explorer',
+    packContext?: AutoplayPackContext,
+    hazardContext?: HazardTelemetryForAI,
+    damageContext?: AutoplayDamageContext
+  ): AutoplayOutput {
+    const out = this.computeCore(
+      physics,
+      collectibles,
+      dt,
+      ecoMode,
+      personality,
+      packContext,
+      hazardContext
+    );
+    if (!damageContext || !damageContext.simulationActive) {
+      return out;
+    }
+    // Mechanical preservation under Simulation Damage: hold off hot Nitro on flat ground
+    // when Engine < 42%, and soften over-crest flat-out speed when Suspension/Tires < 38%.
+    // Never hinder collapsing-bridge sprints or steep hill climbs.
+    const urgentBridge = Boolean(
+      hazardContext?.onCollapsingBridge ||
+        (hazardContext?.collapsingBridgeAheadDist !== null &&
+          hazardContext?.collapsingBridgeAheadDist !== undefined &&
+          hazardContext.collapsingBridgeAheadDist < 36)
+    );
+    const slopeNow = terrainSlopeAt(physics.x);
+    if (!urgentBridge) {
+      if (damageContext.engine < 42 && out.input.nitro && slopeNow < 0.24) {
+        out.input.nitro = false;
+      }
+      if (
+        (damageContext.suspension < 38 || damageContext.tires < 35) &&
+        physics.groundedWheelCount > 0 &&
+        physics.vx > 20 &&
+        slopeNow < 0.1
+      ) {
+        out.input.throttle = Math.min(out.input.throttle, 0.72);
+        out.input.nitro = false;
+      }
+    }
+    return out;
+  }
+
+  private computeCore(
     physics: VehiclePhysics,
     collectibles: CollectibleItem[],
     dt: number,

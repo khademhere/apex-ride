@@ -6,6 +6,8 @@ import {
   BIOMES,
   BiomeId,
   CameraMode,
+  DamageModelId,
+  DamageSubsystemId,
   GameModeId,
   GarageSaveData,
   GraphicsPreset,
@@ -22,15 +24,21 @@ import {
   RivalCount,
   TelemetrySnapshot,
   TimeOfDayMode,
+  TunePresetId,
+  UpgradeMultipliers,
   UpgradeStatKey,
   VEHICLES,
+  VehicleDamageSnapshot,
   VehicleId,
   VehicleLivery,
+  VehicleProTune,
   WeatherModeId,
 } from './types';
 import {
+  DEFAULT_UPGRADE_MULTIPLIERS,
   MAX_UPGRADE_LEVEL,
   UPGRADE_DEFINITIONS,
+  computeUpgradeMultipliers,
   computeVehicleStatBars,
   getUpgradeCost,
 } from './garage';
@@ -41,6 +49,19 @@ import {
   RIM_FINISH_SPECS,
   UNDERGLOW_SWATCHES,
 } from './liveries';
+import {
+  DEFAULT_PRO_TUNE,
+  TUNE_PRESETS,
+  TUNE_SLIDER_META,
+  TuneSliderKey,
+  computeDynoMetrics,
+  decodeTuneCode,
+  drawDynoWorkshopCanvas,
+  encodeTuneCode,
+  getPresetTune,
+  resolveProTuneMultipliers,
+  sanitizeProTune,
+} from './tuningDyno';
 
 export interface HudCallbacks {
   onStart: (withAutoplay: boolean) => void;
@@ -68,7 +89,7 @@ export interface HudCallbacks {
   onPurchaseUpgrade: (vehicleId: VehicleId, stat: UpgradeStatKey) => void;
   onUpdateLivery: (vehicleId: VehicleId, patch: Partial<VehicleLivery>) => void;
   onResetLivery: (vehicleId: VehicleId) => void;
-  onGarageTabChange?: (tab: 'upgrades' | 'customize' | 'achievements') => void;
+  onGarageTabChange?: (tab: 'upgrades' | 'dyno' | 'customize' | 'achievements') => void;
   onWashVehicle: () => void;
   onSelectMode: (mode: GameModeId) => void;
   onApplySeed: (seed: string) => void;
@@ -84,6 +105,11 @@ export interface HudCallbacks {
   onResetSave: () => void;
   onOpenTrackEditor?: () => void;
   onExitCustomTrack?: () => void;
+  onUpdateProTune?: (vehicleId: VehicleId, tune: VehicleProTune) => void;
+  onResetProTune?: (vehicleId: VehicleId) => void;
+  onTriggerDropTest?: () => void;
+  onSelectDamageModel?: (model: DamageModelId) => void;
+  onFieldRepair?: () => void;
   onPedalChange: (pedal: 'gas' | 'brake' | 'nitro', pressed: boolean) => void;
 }
 
@@ -215,11 +241,42 @@ export class GameHud {
   private garageResetBtn!: HTMLButtonElement;
   private garageResetCancelBtn!: HTMLButtonElement;
   private garageTabUpgradesBtn!: HTMLButtonElement;
+  private garageTabDynoBtn!: HTMLButtonElement;
   private garageTabCustomizeBtn!: HTMLButtonElement;
   private garageTabAchievementsBtn!: HTMLButtonElement;
   private garageUpgradesPanel!: HTMLElement;
+  private garageDynoPanel!: HTMLElement;
   private garageCustomizePanel!: HTMLElement;
   private garageAchievementsPanel!: HTMLElement;
+
+  // Prompt 14 Dyno Tuning & Mechanical Damage refs
+  private damageModelDrawerBtns = new Map<DamageModelId, HTMLButtonElement>();
+  private damageModelDynoBtns = new Map<DamageModelId, HTMLButtonElement>();
+  private damageHudCardEl!: HTMLElement;
+  private damageHudOverallEl!: HTMLElement;
+  private damageHudStatusEl!: HTMLElement;
+  private damageHudBars = new Map<DamageSubsystemId, HTMLElement>();
+  private damageHudVals = new Map<DamageSubsystemId, HTMLElement>();
+  private damageHudRows = new Map<DamageSubsystemId, HTMLElement>();
+  private damageHudRepairBtn!: HTMLButtonElement;
+  private dynoCanvas!: HTMLCanvasElement;
+  private dynoPresetBtns = new Map<Exclude<TunePresetId, 'custom'>, HTMLButtonElement>();
+  private dynoCustomBadgeEl!: HTMLElement;
+  private dynoSliders = new Map<TuneSliderKey, HTMLInputElement>();
+  private dynoSliderVals = new Map<TuneSliderKey, HTMLElement>();
+  private dynoKpiTorqueEl!: HTMLElement;
+  private dynoKpiPowerEl!: HTMLElement;
+  private dynoKpiSpeedEl!: HTMLElement;
+  private dynoKpiClearEl!: HTMLElement;
+  private dynoCodeInput!: HTMLInputElement;
+  private dynoCodeStatusEl!: HTMLElement;
+  private dynoRepairBtn!: HTMLButtonElement;
+  private lastDamageModel: DamageModelId | null = null;
+  private activeGarageTab: 'upgrades' | 'dyno' | 'customize' | 'achievements' = 'upgrades';
+  private activeDynoTune: VehicleProTune = { ...DEFAULT_PRO_TUNE };
+  private activeDynoUpgrades: UpgradeMultipliers = { ...DEFAULT_UPGRADE_MULTIPLIERS };
+  private activeDynoVehicle: VehicleId = 'baja-truck';
+  private lastDynoKey = '';
   private achievementsSummaryEl!: HTMLElement;
   private achievementsListEl!: HTMLElement;
   private achievementFilterBtns = new Map<'all' | 'unlocked' | 'locked', HTMLButtonElement>();
@@ -634,6 +691,18 @@ export class GameHud {
               </div>
 
               <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase">Mechanical Damage</span>
+                  <button data-action="open-dyno-drawer" type="button" class="cursor-pointer text-[10px] font-extrabold uppercase tracking-wider text-cyan-300 hover:text-cyan-200">Dyno [U] &rarr;</button>
+                </div>
+                <div class="grid grid-cols-2 gap-1">
+                  <button data-damage-model="arcade" type="button" class="cursor-pointer px-2 py-1.5 rounded border border-white/10 bg-white/5 text-[10px] font-bold uppercase text-slate-200">Arcade (Off)</button>
+                  <button data-damage-model="simulation" type="button" class="cursor-pointer px-2 py-1.5 rounded border border-white/10 bg-white/5 text-[10px] font-bold uppercase text-slate-200">Simulation</button>
+                </div>
+                <p class="text-[10px] leading-snug text-slate-400">Simulation tracks Engine, Suspension, Tires &amp; Chassis wear with automatic 250m Checkpoint Pit-Stop repairs.</p>
+              </div>
+
+              <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
                 <div class="text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase">Diagnostics &amp; Showcase</div>
                 <div class="flex items-center justify-between">
                   <span class="text-xs font-semibold text-slate-200">Skip Intro Screen</span>
@@ -676,8 +745,36 @@ export class GameHud {
 
         <!-- BOTTOM ROW: PEDALS + MINIMALIST GAUGES -->
         <div class="flex items-end justify-between gap-1.5 sm:gap-3 pb-1 w-full">
-          <!-- BRAKE PEDAL -->
-          <div class="pointer-events-auto shrink-0">
+          <!-- LEFT STACK: OPTIONAL SIMULATION DAMAGE WIDGET + BRAKE PEDAL -->
+          <div class="pointer-events-auto shrink-0 flex flex-col items-start gap-2">
+            <div data-el="damage-hud-card" class="hidden hud-glass rounded-xl px-2.5 py-2 w-40 sm:w-48 border border-white/15 flex-col gap-1.5 transition-colors">
+              <div class="flex items-center justify-between gap-1.5">
+                <span class="text-[9px] font-black tracking-[0.14em] uppercase text-slate-300">Mech Health</span>
+                <div class="flex items-center gap-1.5">
+                  <span data-dmg="status" class="hidden text-[8px] font-black tracking-wider uppercase px-1 py-0.5 rounded bg-emerald-500/25 text-emerald-200">PIT OK</span>
+                  <span data-dmg="overall" class="text-[11px] font-black tabular-nums text-emerald-300">100%</span>
+                </div>
+              </div>
+              <div class="grid grid-cols-2 gap-x-2.5 gap-y-1">
+                ${(['engine', 'suspension', 'tires', 'chassis'] as const)
+                  .map((sub) => {
+                    const short = sub === 'engine' ? 'ENG' : sub === 'suspension' ? 'SUS' : sub === 'tires' ? 'TIR' : 'CHS';
+                    return `<div data-dmg-row="${sub}" class="flex flex-col gap-0.5 rounded px-0.5 transition-colors">
+                      <div class="flex items-center justify-between text-[8.5px] font-extrabold uppercase tracking-wider">
+                        <span class="text-slate-400">${short}</span>
+                        <span data-dmg-val="${sub}" class="tabular-nums text-emerald-300">100</span>
+                      </div>
+                      <div class="h-1 w-full rounded-full bg-slate-900 overflow-hidden">
+                        <div data-dmg-bar="${sub}" class="h-full bg-emerald-400 transition-all" style="width:100%"></div>
+                      </div>
+                    </div>`;
+                  })
+                  .join('')}
+              </div>
+              <button data-action="field-repair" type="button" class="hidden cursor-pointer w-full mt-0.5 py-1 px-2 rounded-md border border-emerald-400/45 bg-emerald-500/18 hover:bg-emerald-500/30 text-emerald-200 text-[9px] font-black tracking-wider uppercase transition">
+                Pit Repair [F] &middot; 20c
+              </button>
+            </div>
             <button data-pedal="brake" type="button" aria-label="Brake Pedal" class="cursor-pointer hud-glass rounded-xl w-16 h-16 sm:w-24 sm:h-24 flex flex-col items-center justify-center gap-0.5 sm:gap-1 border border-white/15 active:scale-95 transition">
               <div class="w-6 sm:w-8 h-1.5 sm:h-2 rounded-full bg-rose-500/80"></div>
               <span class="text-[10px] sm:text-xs font-black tracking-widest uppercase text-slate-100 mt-0.5 sm:mt-1">Brake</span>
@@ -739,9 +836,9 @@ export class GameHud {
       </section>
 
       <!-- GARAGE UPGRADE & LIVERY STUDIO MODAL (SIDE-DOCKED FOR LIVE 3D SHOWCASE) -->
-      <section data-el="garage-modal" class="fixed inset-0 z-20 hidden items-center justify-start pointer-events-none p-3 sm:p-5">
-        <div class="hud-glass-strong rounded-2xl p-4 sm:p-5 w-full max-w-[485px] max-h-[90vh] flex flex-col gap-3 pointer-events-auto shadow-[0_24px_64px_rgba(0,0,0,0.65)] overflow-hidden">
-          <div class="flex items-center justify-between border-b border-white/12 pb-3 shrink-0">
+      <section data-el="garage-modal" class="fixed inset-0 z-20 hidden items-center justify-start pointer-events-none p-2.5 sm:p-4">
+        <div class="hud-glass-strong rounded-2xl p-3.5 sm:p-4 w-full max-w-[505px] max-h-[94vh] flex flex-col gap-2.5 pointer-events-auto shadow-[0_24px_64px_rgba(0,0,0,0.65)] overflow-hidden">
+          <div class="flex items-center justify-between border-b border-white/12 pb-2.5 shrink-0">
             <div>
               <div class="text-[10px] font-extrabold tracking-[0.2em] uppercase text-amber-400">Workshop &amp; Paint Studio</div>
               <h2 class="text-lg sm:text-xl font-black tracking-tight text-white leading-tight">GARAGE SHOWCASE</h2>
@@ -760,30 +857,32 @@ export class GameHud {
             </div>
           </div>
 
-          <!-- Vehicle Switcher -->
-          <div class="shrink-0">
-            <div class="flex items-center justify-between mb-1.5 gap-2">
-              <span class="text-[10px] font-bold tracking-[0.16em] uppercase text-slate-400 shrink-0">Select Rig</span>
-              <span data-garage="best-summary" class="text-[10px] font-bold tracking-wide uppercase text-slate-300 tabular-nums text-right truncate">Best: Alpine 0m</span>
-            </div>
-            <div data-garage="vehicles" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5"></div>
-          </div>
-
-          <!-- Garage Mode Tabs: UPGRADES | CUSTOMIZE | ACHIEVEMENTS -->
-          <div role="tablist" aria-label="Garage Sections" class="grid grid-cols-3 gap-1 rounded-xl bg-slate-950/60 p-1 border border-white/10 shrink-0">
-            <button data-garage-tab="upgrades" type="button" role="tab" aria-selected="true" class="cursor-pointer py-2 rounded-lg text-[11px] font-black tracking-wider uppercase transition bg-amber-500 text-slate-950">
+          <!-- Garage Mode Tabs: UPGRADES | DYNO | PAINT | BADGES (Pinned above scroll area) -->
+          <div role="tablist" aria-label="Garage Sections" class="grid grid-cols-4 gap-1 rounded-xl bg-slate-950/75 p-1 border border-white/10 shrink-0">
+            <button data-garage-tab="upgrades" type="button" role="tab" aria-selected="true" class="cursor-pointer py-1.5 rounded-lg text-[10.5px] font-black tracking-wider uppercase transition bg-amber-500 text-slate-950">
               Upgrades
             </button>
-            <button data-garage-tab="customize" type="button" role="tab" aria-selected="false" class="cursor-pointer py-2 rounded-lg text-[11px] font-black tracking-wider uppercase transition text-slate-300 hover:text-white">
-              Customize
+            <button data-garage-tab="dyno" type="button" role="tab" aria-selected="false" class="cursor-pointer py-1.5 rounded-lg text-[10.5px] font-black tracking-wider uppercase transition text-slate-300 hover:text-white">
+              Dyno [U]
             </button>
-            <button data-garage-tab="achievements" type="button" role="tab" aria-selected="false" class="cursor-pointer py-2 rounded-lg text-[11px] font-black tracking-wider uppercase transition text-slate-300 hover:text-white">
+            <button data-garage-tab="customize" type="button" role="tab" aria-selected="false" class="cursor-pointer py-1.5 rounded-lg text-[10.5px] font-black tracking-wider uppercase transition text-slate-300 hover:text-white">
+              Paint
+            </button>
+            <button data-garage-tab="achievements" type="button" role="tab" aria-selected="false" class="cursor-pointer py-1.5 rounded-lg text-[10.5px] font-black tracking-wider uppercase transition text-slate-300 hover:text-white">
               Badges
             </button>
           </div>
 
-          <!-- SCROLLABLE TAB CONTENT -->
-          <div class="flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col gap-3">
+          <!-- UNIFIED SCROLLABLE BODY (gives full vertical space to Dyno curves, sliders & Paint controls at 720p+) -->
+          <div class="flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col gap-2.5 pb-1">
+            <!-- Vehicle Switcher -->
+            <div class="shrink-0">
+              <div class="flex items-center justify-between mb-1 gap-2">
+                <span class="text-[9.5px] font-bold tracking-[0.16em] uppercase text-slate-400 shrink-0">Select Rig</span>
+                <span data-garage="best-summary" class="text-[9.5px] font-bold tracking-wide uppercase text-slate-300 tabular-nums text-right truncate">Best: Alpine 0m</span>
+              </div>
+              <div data-garage="vehicles" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5"></div>
+            </div>
             <!-- UPGRADES TAB PANEL -->
             <div data-garage-panel="upgrades" class="flex flex-col gap-3">
               <!-- Live Stat Bars -->
@@ -828,6 +927,99 @@ export class GameHud {
 
               <!-- 4 Upgrade Cards -->
               <div data-garage="upgrades" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+            </div>
+
+            <!-- PRO DYNO TUNING WORKSHOP TAB PANEL -->
+            <div data-garage-panel="dyno" class="hidden flex-col gap-2.5">
+              <!-- Live Dyno Curve + Stance Drop-Test Visualizer -->
+              <div class="rounded-xl border border-white/12 overflow-hidden bg-slate-950">
+                <canvas data-dyno="canvas" class="block w-full h-[122px]"></canvas>
+                <div class="grid grid-cols-4 divide-x divide-white/10 border-t border-white/10 bg-slate-900/90 text-center py-1.5">
+                  <div>
+                    <div class="text-[8.5px] font-bold uppercase tracking-wider text-slate-400">Peak Trq</div>
+                    <div data-dyno-kpi="torque" class="text-[11px] font-black tabular-nums text-amber-300">710 Nm</div>
+                  </div>
+                  <div>
+                    <div class="text-[8.5px] font-bold uppercase tracking-wider text-slate-400">Wheel Pwr</div>
+                    <div data-dyno-kpi="power" class="text-[11px] font-black tabular-nums text-cyan-300">420 HP</div>
+                  </div>
+                  <div>
+                    <div class="text-[8.5px] font-bold uppercase tracking-wider text-slate-400">Top Speed</div>
+                    <div data-dyno-kpi="speed" class="text-[11px] font-black tabular-nums text-white">126 km/h</div>
+                  </div>
+                  <div>
+                    <div class="text-[8.5px] font-bold uppercase tracking-wider text-slate-400">Travel</div>
+                    <div data-dyno-kpi="clearance" class="text-[11px] font-black tabular-nums text-emerald-300">520 mm</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Presets + Drop Test / Reset -->
+              <div class="flex flex-col gap-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[10px] font-bold tracking-[0.14em] uppercase text-slate-400">Tune Presets</span>
+                    <span data-dyno="custom-badge" class="hidden text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-pink-400/20 text-pink-200 border border-pink-300/35">Custom</span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <button data-dyno="drop-test" type="button" class="cursor-pointer px-2 py-1 rounded border border-cyan-400/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[9.5px] font-black uppercase tracking-wider transition">
+                      Drop Test
+                    </button>
+                    <button data-dyno="reset" type="button" class="cursor-pointer px-2 py-1 rounded border border-white/15 bg-white/5 hover:bg-white/12 text-slate-200 text-[9.5px] font-bold uppercase tracking-wider transition">
+                      Reset
+                    </button>
+                  </div>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                  ${TUNE_PRESETS.map(
+                    (p) => `<button data-dyno-preset="${p.id}" type="button" title="${p.tagline}" class="cursor-pointer px-1.5 py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-[9.5px] font-extrabold uppercase tracking-wide text-slate-200 truncate transition">${p.label}</button>`
+                  ).join('')}
+                </div>
+              </div>
+
+              <!-- 6 Pro Engineering Sliders (2x3 console grid for glanceable tuning) -->
+              <div class="rounded-xl bg-white/5 border border-white/10 p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-x-3.5 gap-y-2">
+                ${TUNE_SLIDER_META.map(
+                  (s) => `<div class="flex flex-col gap-0.5" title="${s.hint}">
+                    <div class="flex items-center justify-between gap-1 text-[9.5px]">
+                      <span class="font-extrabold uppercase tracking-wider text-slate-200 truncate">${s.label}</span>
+                      <span data-dyno-val="${s.key}" class="font-mono font-bold tabular-nums text-amber-300 shrink-0">1.00&times;</span>
+                    </div>
+                    <input data-dyno-slider="${s.key}" type="range" min="-100" max="100" step="2" value="0" aria-label="${s.label}" class="w-full h-1.5 accent-amber-400 cursor-pointer" />
+                    <div class="flex items-center justify-between text-[8px] font-semibold text-slate-400">
+                      <span>${s.leftLabel}</span>
+                      <span>${s.rightLabel}</span>
+                    </div>
+                  </div>`
+                ).join('')}
+              </div>
+
+              <!-- Damage Mode Quick Switch & Quick Pit Repair -->
+              <div class="rounded-xl bg-white/5 border border-white/10 p-2.5 flex flex-col gap-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-300">Damage Model</span>
+                  <div class="grid grid-cols-2 gap-1">
+                    <button data-dyno-dmg="arcade" type="button" class="cursor-pointer px-2.5 py-1 rounded border border-white/10 bg-white/5 text-[9.5px] font-extrabold uppercase text-slate-200">Arcade</button>
+                    <button data-dyno-dmg="simulation" type="button" class="cursor-pointer px-2.5 py-1 rounded border border-white/10 bg-white/5 text-[9.5px] font-extrabold uppercase text-slate-200">Simulation</button>
+                  </div>
+                </div>
+                <button data-dyno="pit-repair" type="button" class="hidden cursor-pointer w-full py-1.5 rounded-lg border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 text-[10px] font-black uppercase tracking-wider transition">
+                  Quick Pit-Stop Repair &middot; 25 Coins
+                </button>
+              </div>
+
+              <!-- Shareable TUNE1 Blueprint Code -->
+              <div class="rounded-xl bg-slate-950/75 border border-white/10 p-2 flex flex-col gap-1.5">
+                <div class="flex items-center justify-between text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                  <span>Share Tune Code</span>
+                  <span data-dyno="code-status" class="text-cyan-300"></span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <input data-dyno="code-input" type="text" aria-label="Pro Tune Share Code" placeholder="TUNE1-..." class="flex-1 min-w-0 px-2 py-1 rounded bg-slate-900 border border-white/12 text-[10px] font-mono text-slate-100 outline-none focus:border-amber-400/60" />
+                  <button data-dyno="code-copy" type="button" class="cursor-pointer px-2 py-1 rounded border border-white/15 bg-white/8 hover:bg-white/15 text-[9.5px] font-extrabold uppercase text-slate-100 shrink-0">Copy</button>
+                  <button data-dyno="code-apply" type="button" class="cursor-pointer px-2 py-1 rounded bg-amber-500/90 hover:bg-amber-400 text-slate-950 text-[9.5px] font-black uppercase shrink-0">Apply</button>
+                </div>
+              </div>
             </div>
 
             <!-- CUSTOMIZE TAB PANEL (PBR LIVERY STUDIO) -->
@@ -1017,6 +1209,8 @@ export class GameHud {
             <div class="rounded-2xl bg-white/5 border border-white/10 p-3.5 flex flex-col gap-2">
               <div class="text-[10px] font-black tracking-widest uppercase text-emerald-300">Garage, Pack &amp; Tools</div>
               <div class="flex justify-between gap-2"><span class="text-slate-300">Garage &amp; Paint Studio</span><span class="font-bold text-white">G</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Pro Dyno Tuning</span><span class="font-bold text-amber-300">U</span></div>
+              <div class="flex justify-between gap-2"><span class="text-slate-300">Field Pit-Stop Repair</span><span class="font-bold text-emerald-300">F</span></div>
               <div class="flex justify-between gap-2"><span class="text-slate-300">2D Spline Track Studio</span><span class="font-bold text-pink-200">B</span></div>
               <div class="flex justify-between gap-2"><span class="text-slate-300">Telemetry &amp; Pack Tower</span><span class="font-bold text-white">T</span></div>
               <div class="flex justify-between gap-2"><span class="text-slate-300">Instant Restart</span><span class="font-bold text-white">R</span></div>
@@ -1127,9 +1321,11 @@ export class GameHud {
     this.garageResetBtn = this.garageModal.querySelector('[data-garage="reset-save"]')!;
     this.garageResetCancelBtn = this.garageModal.querySelector('[data-garage="reset-cancel"]')!;
     this.garageTabUpgradesBtn = this.garageModal.querySelector('[data-garage-tab="upgrades"]')!;
+    this.garageTabDynoBtn = this.garageModal.querySelector('[data-garage-tab="dyno"]')!;
     this.garageTabCustomizeBtn = this.garageModal.querySelector('[data-garage-tab="customize"]')!;
     this.garageTabAchievementsBtn = this.garageModal.querySelector('[data-garage-tab="achievements"]')!;
     this.garageUpgradesPanel = this.garageModal.querySelector('[data-garage-panel="upgrades"]')!;
+    this.garageDynoPanel = this.garageModal.querySelector('[data-garage-panel="dyno"]')!;
     this.garageCustomizePanel = this.garageModal.querySelector('[data-garage-panel="customize"]')!;
     this.garageAchievementsPanel = this.garageModal.querySelector('[data-garage-panel="achievements"]')!;
     this.achievementsSummaryEl = this.garageModal.querySelector('[data-ach="summary"]')!;
@@ -1141,6 +1337,10 @@ export class GameHud {
       (e.currentTarget as HTMLButtonElement).blur();
       this.setGarageTab('upgrades');
     });
+    this.garageTabDynoBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.setGarageTab('dyno');
+    });
     this.garageTabCustomizeBtn.addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.setGarageTab('customize');
@@ -1148,6 +1348,100 @@ export class GameHud {
     this.garageTabAchievementsBtn.addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.setGarageTab('achievements');
+    });
+
+    // Prompt 14: Dyno Workshop & Mechanical Damage DOM refs + listeners
+    this.damageHudCardEl = overlay.querySelector('[data-el="damage-hud-card"]')!;
+    this.damageHudOverallEl = this.damageHudCardEl.querySelector('[data-dmg="overall"]')!;
+    this.damageHudStatusEl = this.damageHudCardEl.querySelector('[data-dmg="status"]')!;
+    this.damageHudRepairBtn = this.damageHudCardEl.querySelector('[data-action="field-repair"]')!;
+    (['engine', 'suspension', 'tires', 'chassis'] as const).forEach((sub) => {
+      this.damageHudBars.set(sub, this.damageHudCardEl.querySelector(`[data-dmg-bar="${sub}"]`)!);
+      this.damageHudVals.set(sub, this.damageHudCardEl.querySelector(`[data-dmg-val="${sub}"]`)!);
+      this.damageHudRows.set(sub, this.damageHudCardEl.querySelector(`[data-dmg-row="${sub}"]`)!);
+    });
+    this.damageHudRepairBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onFieldRepair?.();
+    });
+
+    this.dynoCanvas = this.garageDynoPanel.querySelector('[data-dyno="canvas"]')!;
+    this.dynoCustomBadgeEl = this.garageDynoPanel.querySelector('[data-dyno="custom-badge"]')!;
+    this.dynoKpiTorqueEl = this.garageDynoPanel.querySelector('[data-dyno-kpi="torque"]')!;
+    this.dynoKpiPowerEl = this.garageDynoPanel.querySelector('[data-dyno-kpi="power"]')!;
+    this.dynoKpiSpeedEl = this.garageDynoPanel.querySelector('[data-dyno-kpi="speed"]')!;
+    this.dynoKpiClearEl = this.garageDynoPanel.querySelector('[data-dyno-kpi="clearance"]')!;
+    this.dynoCodeInput = this.garageDynoPanel.querySelector('[data-dyno="code-input"]')!;
+    this.dynoCodeStatusEl = this.garageDynoPanel.querySelector('[data-dyno="code-status"]')!;
+    this.dynoRepairBtn = this.garageDynoPanel.querySelector('[data-dyno="pit-repair"]')!;
+
+    this.dynoRepairBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onFieldRepair?.();
+    });
+    this.garageDynoPanel.querySelector('[data-dyno="drop-test"]')?.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onTriggerDropTest?.();
+    });
+    this.garageDynoPanel.querySelector('[data-dyno="reset"]')?.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.cb.onResetProTune?.(this.activeDynoVehicle);
+      this.dynoCodeStatusEl.textContent = 'Reset to stock';
+    });
+
+    for (const p of TUNE_PRESETS) {
+      const btn = this.garageDynoPanel.querySelector(`[data-dyno-preset="${p.id}"]`) as HTMLButtonElement;
+      if (!btn) continue;
+      this.dynoPresetBtns.set(p.id, btn);
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        const next = getPresetTune(p.id);
+        this.activeDynoTune = next;
+        this.cb.onUpdateProTune?.(this.activeDynoVehicle, next);
+        this.cb.onTriggerDropTest?.();
+        this.dynoCodeStatusEl.textContent = `Loaded ${p.label}`;
+      });
+    }
+
+    for (const meta of TUNE_SLIDER_META) {
+      const slider = this.garageDynoPanel.querySelector(
+        `[data-dyno-slider="${meta.key}"]`
+      ) as HTMLInputElement;
+      const valEl = this.garageDynoPanel.querySelector(
+        `[data-dyno-val="${meta.key}"]`
+      ) as HTMLElement;
+      this.dynoSliders.set(meta.key, slider);
+      this.dynoSliderVals.set(meta.key, valEl);
+      slider.addEventListener('input', () => {
+        const norm = Math.max(-1, Math.min(1, Number(slider.value) / 100));
+        const next = sanitizeProTune({ ...this.activeDynoTune, [meta.key]: norm });
+        this.activeDynoTune = next;
+        this.cb.onUpdateProTune?.(this.activeDynoVehicle, next);
+      });
+    }
+
+    this.garageDynoPanel.querySelector('[data-dyno="code-copy"]')?.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      const code = encodeTuneCode(this.activeDynoVehicle, this.activeDynoTune);
+      this.dynoCodeInput.value = code;
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        void navigator.clipboard.writeText(code).catch(() => {});
+      }
+      this.dynoCodeStatusEl.textContent = 'Copied!';
+    });
+    this.garageDynoPanel.querySelector('[data-dyno="code-apply"]')?.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      const parsed = decodeTuneCode(this.dynoCodeInput.value);
+      if (!parsed.ok) {
+        this.dynoCodeStatusEl.textContent = parsed.error;
+        this.dynoCodeStatusEl.className = 'text-rose-300';
+        return;
+      }
+      this.dynoCodeStatusEl.className = 'text-emerald-300';
+      this.dynoCodeStatusEl.textContent = `Applied (${VEHICLES[parsed.vehicleId].name.split(' ')[0]})`;
+      this.activeDynoTune = parsed.tune;
+      this.cb.onUpdateProTune?.(this.activeDynoVehicle, parsed.tune);
+      this.cb.onTriggerDropTest?.();
     });
 
     for (const f of ['all', 'unlocked', 'locked'] as const) {
@@ -1715,6 +2009,31 @@ export class GameHud {
       this.cb.onUpdateHazardConfig({ photosensitivitySafe: !active });
     });
 
+    (['arcade', 'simulation'] as DamageModelId[]).forEach((dm) => {
+      const dBtn = overlay.querySelector(`[data-damage-model="${dm}"]`) as HTMLButtonElement | null;
+      if (dBtn) {
+        this.damageModelDrawerBtns.set(dm, dBtn);
+        dBtn.addEventListener('click', (e) => {
+          (e.currentTarget as HTMLButtonElement).blur();
+          this.cb.onSelectDamageModel?.(dm);
+        });
+      }
+      const gBtn = this.garageDynoPanel.querySelector(`[data-dyno-dmg="${dm}"]`) as HTMLButtonElement | null;
+      if (gBtn) {
+        this.damageModelDynoBtns.set(dm, gBtn);
+        gBtn.addEventListener('click', (e) => {
+          (e.currentTarget as HTMLButtonElement).blur();
+          this.cb.onSelectDamageModel?.(dm);
+        });
+      }
+    });
+    overlay.querySelector('[data-action="open-dyno-drawer"]')?.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.toggleDrawer(false);
+      this.cb.onToggleGarage(true);
+      this.setGarageTab('dyno');
+    });
+
     const bindModalAction = (sel: string, fn: () => void) => {
       overlay.querySelector(sel)!.addEventListener('click', (e) => {
         (e.currentTarget as HTMLButtonElement).blur();
@@ -1785,36 +2104,209 @@ export class GameHud {
     this.nitroPedal.classList.toggle('bg-cyan-500/25', nitroHeld);
   }
 
-  public setGarageTab(tab: 'upgrades' | 'customize' | 'achievements'): void {
+  public getActiveGarageTab(): 'upgrades' | 'dyno' | 'customize' | 'achievements' {
+    return this.activeGarageTab;
+  }
+
+  public setGarageTab(tab: 'upgrades' | 'dyno' | 'customize' | 'achievements'): void {
+    this.activeGarageTab = tab;
     const isUpgrades = tab === 'upgrades';
+    const isDyno = tab === 'dyno';
     const isCustomize = tab === 'customize';
     const isAchievements = tab === 'achievements';
 
     this.garageUpgradesPanel.classList.toggle('hidden', !isUpgrades);
     this.garageUpgradesPanel.classList.toggle('flex', isUpgrades);
+    this.garageDynoPanel.classList.toggle('hidden', !isDyno);
+    this.garageDynoPanel.classList.toggle('flex', isDyno);
     this.garageCustomizePanel.classList.toggle('hidden', !isCustomize);
     this.garageCustomizePanel.classList.toggle('flex', isCustomize);
     this.garageAchievementsPanel.classList.toggle('hidden', !isAchievements);
     this.garageAchievementsPanel.classList.toggle('flex', isAchievements);
 
     this.garageTabUpgradesBtn.setAttribute('aria-selected', String(isUpgrades));
+    this.garageTabDynoBtn.setAttribute('aria-selected', String(isDyno));
     this.garageTabCustomizeBtn.setAttribute('aria-selected', String(isCustomize));
     this.garageTabAchievementsBtn.setAttribute('aria-selected', String(isAchievements));
 
     const activeCls =
-      'cursor-pointer py-2 rounded-lg text-[11px] font-black tracking-wider uppercase transition bg-amber-500 text-slate-950';
+      'cursor-pointer py-2 rounded-lg text-[10.5px] font-black tracking-wider uppercase transition bg-amber-500 text-slate-950';
     const idleCls =
-      'cursor-pointer py-2 rounded-lg text-[11px] font-black tracking-wider uppercase transition text-slate-300 hover:text-white';
+      'cursor-pointer py-2 rounded-lg text-[10.5px] font-black tracking-wider uppercase transition text-slate-300 hover:text-white';
 
     this.garageTabUpgradesBtn.className = isUpgrades ? activeCls : idleCls;
+    this.garageTabDynoBtn.className = isDyno ? activeCls : idleCls;
     this.garageTabCustomizeBtn.className = isCustomize ? activeCls : idleCls;
     this.garageTabAchievementsBtn.className = isAchievements ? activeCls : idleCls;
 
+    if (isDyno) {
+      this.lastDynoKey = '';
+      requestAnimationFrame(() => this.redrawDynoCanvas(null));
+    }
     if (isAchievements) {
       this.renderAchievementsList();
     }
 
     this.cb.onGarageTabChange?.(tab);
+  }
+
+  public syncDynoData(
+    vehicleId: VehicleId,
+    tune: VehicleProTune,
+    saveData: GarageSaveData | null,
+    dropTestAgeSec: number | null
+  ): void {
+    this.activeDynoVehicle = vehicleId;
+    this.activeDynoTune = tune;
+    const levels = saveData?.upgrades?.[vehicleId];
+    this.activeDynoUpgrades = levels
+      ? computeUpgradeMultipliers(levels)
+      : DEFAULT_UPGRADE_MULTIPLIERS;
+
+    const key = `${vehicleId}:${tune.springStiffness}:${tune.damperStrength}:${tune.rideHeight}:${tune.finalDrive}:${tune.tirePressure}:${tune.cogBias}:${levels?.engine ?? 1}:${levels?.suspension ?? 1}:${levels?.tires ?? 1}`;
+    if (key !== this.lastDynoKey) {
+      this.lastDynoKey = key;
+      const spec = VEHICLES[vehicleId];
+      const mults = resolveProTuneMultipliers(tune);
+      const metrics = computeDynoMetrics(spec, this.activeDynoUpgrades, tune);
+
+      this.dynoKpiTorqueEl.textContent = `${metrics.peakTorqueNm} Nm`;
+      this.dynoKpiPowerEl.textContent = `${metrics.peakPowerHp} HP`;
+      this.dynoKpiSpeedEl.textContent = `${metrics.topSpeedKmh} km/h`;
+      this.dynoKpiClearEl.textContent = `${metrics.clearanceMm} mm`;
+
+      for (const meta of TUNE_SLIDER_META) {
+        const slider = this.dynoSliders.get(meta.key);
+        const valEl = this.dynoSliderVals.get(meta.key);
+        if (slider && document.activeElement !== slider) {
+          slider.value = String(Math.round(tune[meta.key] * 100));
+        }
+        if (valEl) {
+          valEl.textContent = meta.formatValue(tune[meta.key], mults);
+        }
+      }
+
+      for (const [pid, btn] of this.dynoPresetBtns.entries()) {
+        const active = tune.presetId === pid;
+        btn.className = active
+          ? 'cursor-pointer px-1.5 py-1.5 rounded-lg border border-amber-400 bg-amber-500/25 text-[9.5px] font-black uppercase tracking-wide text-amber-200 truncate transition'
+          : 'cursor-pointer px-1.5 py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-[9.5px] font-extrabold uppercase tracking-wide text-slate-200 truncate transition';
+      }
+      this.dynoCustomBadgeEl.classList.toggle('hidden', tune.presetId !== 'custom');
+      if (document.activeElement !== this.dynoCodeInput) {
+        this.dynoCodeInput.value = encodeTuneCode(vehicleId, tune);
+      }
+      this.redrawDynoCanvas(dropTestAgeSec);
+    } else if (dropTestAgeSec !== null && this.activeGarageTab === 'dyno') {
+      this.redrawDynoCanvas(dropTestAgeSec);
+    }
+  }
+
+  public redrawDynoCanvas(dropTestAgeSec: number | null): void {
+    if (!this.dynoCanvas || this.activeGarageTab !== 'dyno') return;
+    drawDynoWorkshopCanvas(
+      this.dynoCanvas,
+      VEHICLES[this.activeDynoVehicle],
+      this.activeDynoUpgrades,
+      this.activeDynoTune,
+      dropTestAgeSec
+    );
+  }
+
+  private updateDamageHud(
+    snap: VehicleDamageSnapshot | undefined,
+    phase: TelemetrySnapshot['phase'],
+    coins: number,
+    repairCost: number
+  ): void {
+    const dm: DamageModelId = snap?.model ?? 'arcade';
+    if (this.lastDamageModel !== dm) {
+      this.lastDamageModel = dm;
+      for (const [id, btn] of this.damageModelDrawerBtns.entries()) {
+        btn.classList.toggle('hud-option-active', id === dm);
+      }
+      for (const [id, btn] of this.damageModelDynoBtns.entries()) {
+        btn.className =
+          id === dm
+            ? 'cursor-pointer px-2.5 py-1 rounded border border-emerald-400 bg-emerald-500/25 text-[9.5px] font-black uppercase text-emerald-200'
+            : 'cursor-pointer px-2.5 py-1 rounded border border-white/10 bg-white/5 text-[9.5px] font-extrabold uppercase text-slate-200';
+      }
+    }
+
+    const showCard = dm === 'simulation' && phase === 'playing' && Boolean(snap);
+    this.damageHudCardEl.classList.toggle('hidden', !showCard);
+    this.damageHudCardEl.classList.toggle('flex', showCard);
+
+    // Quick Pit Repair button inside Dyno Workshop tab
+    const showDynoRepair = dm === 'simulation' && repairCost > 0;
+    this.dynoRepairBtn.classList.toggle('hidden', !showDynoRepair);
+    if (showDynoRepair) {
+      const canAfford = coins >= repairCost;
+      this.dynoRepairBtn.disabled = !canAfford;
+      this.dynoRepairBtn.textContent = `Quick Pit-Stop Repair · ${repairCost} Coins`;
+      this.dynoRepairBtn.classList.toggle('opacity-50', !canAfford);
+    }
+
+    if (!showCard || !snap) return;
+
+    const colorFor = (hp: number) =>
+      hp >= 65
+        ? { text: 'text-emerald-300', bar: 'bg-emerald-400' }
+        : hp >= 35
+          ? { text: 'text-amber-300', bar: 'bg-amber-400' }
+          : { text: 'text-rose-400', bar: 'bg-rose-500' };
+
+    const ov = colorFor(snap.overall);
+    this.damageHudOverallEl.textContent = `${snap.overall}%`;
+    this.damageHudOverallEl.className = `text-[11px] font-black tabular-nums ${ov.text}`;
+
+    if (snap.pitStopFlashTimer > 0) {
+      this.damageHudStatusEl.textContent = 'PIT OK';
+      this.damageHudStatusEl.className =
+        'text-[8px] font-black tracking-wider uppercase px-1 py-0.5 rounded bg-emerald-500/30 text-emerald-200';
+      this.damageHudCardEl.classList.add('border-emerald-400/75');
+      this.damageHudCardEl.classList.remove('border-rose-500/70', 'border-white/15');
+    } else if (snap.limpActive) {
+      this.damageHudStatusEl.textContent = 'LIMP';
+      this.damageHudStatusEl.className =
+        'text-[8px] font-black tracking-wider uppercase px-1 py-0.5 rounded bg-rose-500/30 text-rose-200 animate-pulse';
+      this.damageHudCardEl.classList.add('border-rose-500/70');
+      this.damageHudCardEl.classList.remove('border-emerald-400/75', 'border-white/15');
+    } else {
+      this.damageHudStatusEl.className = 'hidden';
+      this.damageHudCardEl.classList.add('border-white/15');
+      this.damageHudCardEl.classList.remove('border-emerald-400/75', 'border-rose-500/70');
+    }
+
+    (['engine', 'suspension', 'tires', 'chassis'] as const).forEach((sub) => {
+      const hp = snap[sub];
+      const c = colorFor(hp);
+      const valEl = this.damageHudVals.get(sub);
+      const barEl = this.damageHudBars.get(sub);
+      const rowEl = this.damageHudRows.get(sub);
+      if (valEl) {
+        valEl.textContent = String(hp);
+        valEl.className = `tabular-nums ${c.text}`;
+      }
+      if (barEl) {
+        barEl.style.width = `${Math.max(0, Math.min(100, hp))}%`;
+        barEl.className = `h-full ${c.bar} transition-all`;
+      }
+      if (rowEl) {
+        const hit = snap.lastHitSubsystem === sub && snap.lastHitTimer > 0;
+        rowEl.classList.toggle('bg-rose-500/25', hit);
+      }
+    });
+
+    const showFieldBtn = repairCost > 0 && snap.overall <= 85;
+    this.damageHudRepairBtn.classList.toggle('hidden', !showFieldBtn);
+    if (showFieldBtn) {
+      const canAfford = coins >= repairCost;
+      this.damageHudRepairBtn.textContent = canAfford
+        ? `Pit Repair [F] · ${repairCost}c`
+        : `Need ${repairCost}c [F]`;
+      this.damageHudRepairBtn.classList.toggle('opacity-55', !canAfford);
+    }
   }
 
   public syncAchievements(
@@ -2504,5 +2996,13 @@ export class GameHud {
       this.customTrackBannerEl.classList.add('hidden');
       this.customTrackBannerEl.classList.remove('flex');
     }
+
+    // Prompt 14: Mechanical Damage HUD widget & toggles
+    this.updateDamageHud(
+      t.damageState,
+      t.phase,
+      t.coins,
+      t.activeFieldRepairCost ?? 0
+    );
   }
 }
