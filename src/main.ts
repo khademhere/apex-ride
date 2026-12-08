@@ -3439,7 +3439,13 @@ class ApexRidgeApp {
             this.hazards.isPointOnBlackIce(this.physics.x)
           )
         : null;
-      this.proTelemetry.update(proFrame, dt, this.resolutionScale, showPro);
+      this.proTelemetry.update(
+        proFrame,
+        dt,
+        this.resolutionScale,
+        showPro,
+        this.damageModel.isSimulation() && !this.benchmark.running
+      );
 
       const packSummary = this.getCurrentPackSummary();
       const showRaceHud =

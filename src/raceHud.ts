@@ -25,7 +25,7 @@ export class RaceHud {
     this.topStripEl = document.createElement('div');
     this.topStripEl.dataset.el = 'race-hud-strip';
     this.topStripEl.className =
-      'fixed top-[180px] sm:top-[72px] left-1/2 -translate-x-1/2 z-10 hidden flex-col items-center gap-1 pointer-events-none select-none';
+      'fixed top-[208px] sm:top-[72px] left-1/2 -translate-x-1/2 z-10 hidden flex-col items-center gap-1 pointer-events-none select-none';
     this.topStripEl.innerHTML = `
       <div class="hud-glass rounded-full px-2.5 sm:px-3.5 py-1 sm:py-1.5 flex items-center gap-2 sm:gap-3 shadow-lg">
         <span data-race="rank" class="text-[11px] sm:text-xs font-black tracking-wider text-amber-300 tabular-nums">1ST/4</span>

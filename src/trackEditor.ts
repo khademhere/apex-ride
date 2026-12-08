@@ -60,7 +60,7 @@ export interface TrackEditorCallbacks {
 
 const MAX_HISTORY = 30;
 const BASE_PX_PER_METER = 2.6;
-const MIN_ZOOM = 0.35;
+const MIN_ZOOM = 0.22;
 const MAX_ZOOM = 4.0;
 const Y_SCALE_MULT = 2.75; // Vertical exaggeration so slopes and carved ravines read clearly
 
@@ -221,7 +221,6 @@ export class TrackEditorController {
         </div>
 
         <div class="flex items-center gap-1.5 shrink-0 pl-2">
-          <span data-ts="status" class="hidden md:inline-block text-[11px] font-semibold px-2 py-1 rounded mr-1 whitespace-nowrap max-w-[175px] truncate" style="color: #F2D7EE;"></span>
           <button data-ts="btn-library" type="button"
             class="px-2.5 py-1.5 rounded text-[11px] font-bold uppercase tracking-wider border cursor-pointer whitespace-nowrap shrink-0 transition-colors hover:brightness-110"
             style="background: rgba(165,102,139,0.18); border-color: rgba(165,102,139,0.52); color: #F2D7EE;">
@@ -310,6 +309,7 @@ export class TrackEditorController {
               Click curve to add node · Drag nodes/objects · Right-click or Del to remove · Wheel zoom · Space+Drag pan
             </div>
             <div class="flex items-center gap-3 shrink-0">
+              <span data-ts="status" class="text-[11px] font-bold px-2 py-0.5 rounded whitespace-nowrap max-w-[230px] truncate empty:hidden" style="color: #F2D7EE; background: rgba(165,102,139,0.16);"></span>
               <span class="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 <span class="w-2 h-2 rounded-full inline-block" style="background:#10B981;"></span>&lt;24&deg;
                 <span class="w-2 h-2 rounded-full inline-block ml-1" style="background:#F59E0B;"></span>24-38&deg;
@@ -705,7 +705,9 @@ export class TrackEditorController {
   private syncTabButtons(): void {
     for (const [id, btn] of this.tabButtons.entries()) {
       const active = this.activeTab === id;
-      btn.style.background = active ? 'rgba(165,102,139,0.24)' : 'transparent';
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      btn.dataset.active = active ? 'true' : 'false';
+      btn.style.backgroundColor = active ? 'rgba(165,102,139,0.28)' : 'transparent';
       btn.style.color = active ? '#F2D7EE' : '#94A3B8';
       btn.style.borderBottom = active ? '2px solid #F2D7EE' : '2px solid transparent';
     }
@@ -772,10 +774,10 @@ export class TrackEditorController {
   }
 
   private fitTrackInView(): void {
-    const targetSpan = Math.max(320, Math.min(MAX_TRACK_X + 60, this.blueprint.goalX + 80));
+    const targetSpan = Math.max(320, Math.min(MAX_TRACK_X + 120, this.blueprint.goalX + 145));
     const usableW = Math.max(240, this.canvasW - 88);
     this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, usableW / (targetSpan * BASE_PX_PER_METER)));
-    this.viewX = -20;
+    this.viewX = -24;
     const midY = (this.validation.minElevationM + this.validation.maxElevationM) * 0.5;
     this.viewY = Number.isFinite(midY) ? midY + 4 : 6;
     this.clampView();
@@ -1242,14 +1244,14 @@ export class TrackEditorController {
       if (e.code === 'Escape') {
         (e.target as HTMLElement).blur();
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
       }
       return;
     }
 
     if (e.code === 'Space') {
       e.preventDefault();
-      e.stopPropagation();
+      e.stopImmediatePropagation();
       this.spacePressed = true;
       this.updateCanvasCursor();
       return;
@@ -1257,21 +1259,21 @@ export class TrackEditorController {
 
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {
       e.preventDefault();
-      e.stopPropagation();
+      e.stopImmediatePropagation();
       if (e.shiftKey) this.redo();
       else this.undo();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') {
       e.preventDefault();
-      e.stopPropagation();
+      e.stopImmediatePropagation();
       this.redo();
       return;
     }
 
     if (e.code === 'Escape') {
       e.preventDefault();
-      e.stopPropagation();
+      e.stopImmediatePropagation();
       if (this.libraryOpen) {
         this.closeLibraryModal();
       } else if (this.tool === 'place') {
@@ -1284,14 +1286,14 @@ export class TrackEditorController {
 
     if (e.code === 'KeyB') {
       e.preventDefault();
-      e.stopPropagation();
+      e.stopImmediatePropagation();
       this.close();
       return;
     }
 
     if (e.code === 'Delete' || e.code === 'Backspace') {
       e.preventDefault();
-      e.stopPropagation();
+      e.stopImmediatePropagation();
       if (this.selectedObjectId) {
         this.deleteObjectById(this.selectedObjectId);
       } else if (this.selectedNodeId) {

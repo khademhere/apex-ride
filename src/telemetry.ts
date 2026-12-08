@@ -158,7 +158,7 @@ export class ProTelemetryHud {
     this.panelEl.dataset.el = 'pro-telemetry';
     this.panelEl.setAttribute('aria-label', 'Pro Vehicle Telemetry');
     this.panelEl.className =
-      'fixed left-3 sm:left-5 bottom-28 sm:bottom-32 z-10 hidden hud-glass-strong rounded-2xl p-2 pointer-events-none select-none';
+      'fixed left-3 sm:left-5 bottom-28 sm:bottom-32 z-10 hidden hud-glass-strong rounded-2xl p-2 pointer-events-none select-none max-w-[calc(100vw-1.5rem)] overflow-hidden';
     this.panelEl.style.width = `${PANEL_CSS_W + 16}px`;
 
     this.canvas = document.createElement('canvas');
@@ -207,12 +207,17 @@ export class ProTelemetryHud {
     frame: ExtendedProTelemetryFrame | null,
     dt: number,
     resolutionScale: ResolutionScale,
-    shouldRender: boolean
+    shouldRender: boolean,
+    shiftAboveDamageCard = false
   ): void {
     this.syncCanvasDpr(resolutionScale);
     const active = Boolean(frame) && shouldRender && this.visible;
     this.panelEl.classList.toggle('hidden', !active);
     this.panelEl.classList.toggle('block', active);
+    this.panelEl.classList.toggle('bottom-28', !shiftAboveDamageCard);
+    this.panelEl.classList.toggle('sm:bottom-32', !shiftAboveDamageCard);
+    this.panelEl.classList.toggle('bottom-[218px]', shiftAboveDamageCard);
+    this.panelEl.classList.toggle('sm:bottom-[252px]', shiftAboveDamageCard);
     if (!active || !frame) return;
 
     // Update decaying suspension peak-hold ticks

@@ -745,9 +745,9 @@ export class GameHud {
 
         <!-- BOTTOM ROW: PEDALS + MINIMALIST GAUGES -->
         <div class="flex items-end justify-between gap-1.5 sm:gap-3 pb-1 w-full">
-          <!-- LEFT STACK: OPTIONAL SIMULATION DAMAGE WIDGET + BRAKE PEDAL -->
-          <div class="pointer-events-auto shrink-0 flex flex-col items-start gap-2">
-            <div data-el="damage-hud-card" class="hidden hud-glass rounded-xl px-2.5 py-2 w-40 sm:w-48 border border-white/15 flex-col gap-1.5 transition-colors">
+          <!-- LEFT STACK: OPTIONAL SIMULATION DAMAGE WIDGET (FLOATING ABOVE BRAKE) + BRAKE PEDAL -->
+          <div class="relative pointer-events-auto shrink-0 flex flex-col items-start">
+            <div data-el="damage-hud-card" class="hidden absolute bottom-[calc(100%+0.5rem)] left-0 z-10 hud-glass rounded-xl px-2.5 py-2 w-40 sm:w-48 border border-white/15 flex-col gap-1.5 transition-colors">
               <div class="flex items-center justify-between gap-1.5">
                 <span class="text-[9px] font-black tracking-[0.14em] uppercase text-slate-300">Mech Health</span>
                 <div class="flex items-center gap-1.5">
